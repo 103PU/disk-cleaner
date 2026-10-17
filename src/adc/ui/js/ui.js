@@ -597,8 +597,8 @@
   }
   /* --- transient messages ------------------------------------------------------- */
 
-  var TOAST_MS = 6000;
-  var TOAST_MS_ERROR = 12000;
+  var TOAST_MS = 3500;
+  var TOAST_MS_ERROR = 7000;
 
   /*
    * A toast, into the live region in index.html. Errors stay twice as long and carry a
@@ -703,7 +703,8 @@
     var o = opts || {};
     var control = o.control;
     if (control && o.id) { control.id = o.id; }
-    return el('div', { class: 'field' }, [
+    var helpText = o.help ? i18n.t(o.help) : '';
+    return el('div', { class: 'field', attrs: helpText ? { title: helpText } : null }, [
       el('label', { class: 'field__label', i18n: o.i18n, attrs: o.id ? { for: o.id } : null }),
       el('div', { class: 'field__control' }, [
         control,
@@ -741,6 +742,7 @@
    */
   function confirm(opts) {
     var o = opts || {};
+    var isMandatory = o.mandatory === true || o.danger === true;
     var opener = document.activeElement;
     return new Promise(function (resolve) {
       var done = false;
@@ -753,7 +755,13 @@
         resolve(answer);
       }
       function onKey(evt) {
-        if (evt.key === 'Escape') { evt.preventDefault(); finish(false); return; }
+        if (evt.key === 'Escape') {
+          if (!isMandatory) {
+            evt.preventDefault();
+            finish(false);
+          }
+          return;
+        }
         /* A modal that lets Tab escape into the page behind it is not modal. */
         if (evt.key === 'Tab') {
           var focusable = box.querySelectorAll('button, [href], input, select, textarea');
@@ -831,17 +839,22 @@
         el('footer', { class: 'dialog__foot' }, [cancelBtn, okBtn])
       ]);
       var overlay = el('div', {
-        class: 'overlay',
+        class: isMandatory ? 'overlay overlay--mandatory' : 'overlay',
         on: {
-          /* Click-outside cancels, but only on the backdrop itself -- a drag that ends
-             outside the box must not count as a decision. */
-          mousedown: function (evt) { if (evt.target === overlay) { finish(false); } }
+          /* Click-outside cancels only if not mandatory */
+          mousedown: function (evt) { if (!isMandatory && evt.target === overlay) { finish(false); } }
         }
       }, [box]);
       document.body.appendChild(overlay);
       document.addEventListener('keydown', onKey, true);
       (typed || (o.danger ? cancelBtn : okBtn)).focus();
     });
+  }
+
+  function mandatoryConfirm(opts) {
+    var o = opts || {};
+    o.mandatory = true;
+    return confirm(o);
   }
 
   /* --- update modal ----------------------------------------------------------- */
@@ -1036,6 +1049,7 @@
     toast: toast,
     showError: showError,
     confirm: confirm,
+    mandatoryConfirm: mandatoryConfirm,
     fatal: fatal,
     showUpdateModal: showUpdateModal
   };

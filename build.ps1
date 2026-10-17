@@ -23,7 +23,8 @@
 param(
     [switch]$SkipTests,
     [switch]$SkipInstaller,
-    [switch]$Clean
+    [switch]$Clean,
+    [string]$DistPath = "dist"
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,20 +44,38 @@ if ($PythonVersion -notmatch "3\.12\.") {
     Write-Error "ADC requires Python 3.12.x for pythonnet 3.1.0 compatibility. Found: $PythonVersion"
 }
 
+# Auto-fallback if default dist cannot be written by current process
+if ($DistPath -eq "dist" -and (Test-Path "dist")) {
+    try {
+        $testFile = "dist\.write_test"
+        [System.IO.File]::WriteAllText($testFile, "test")
+        Remove-Item $testFile -Force
+    } catch {
+        Write-Warning "Existing 'dist' directory has restricted permissions. Building into 'dist_dev' instead."
+        $DistPath = "dist_dev"
+    }
+}
+
 # Stop any running instances that could lock files in dist/
 Get-Process -Name "*DiskCleanUp*", "*DiskCleanUp-Setup*" -ErrorAction SilentlyContinue | Stop-Process -Force
 
 # Clean if requested
 if ($Clean) {
-    Write-Host "  Cleaning dist/ and build/temp..." -ForegroundColor Gray
-    if (Test-Path "dist") { Remove-Item "dist" -Recurse -Force }
-    if (Test-Path "build/temp") { Remove-Item "build/temp" -Recurse -Force }
+    Write-Host "  Cleaning $DistPath/ and build/temp..." -ForegroundColor Gray
+    if (Test-Path $DistPath) {
+        try {
+            Remove-Item $DistPath -Recurse -Force -ErrorAction Stop
+        } catch {
+            Write-Warning "Could not completely remove $DistPath ($($_.Exception.Message))."
+        }
+    }
+    if (Test-Path "build/temp") { Remove-Item "build/temp" -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 # 2. Run quality gate tests
 if (-not $SkipTests) {
     Write-Host "`n[2/4] Running pytest quality gate..." -ForegroundColor Yellow
-    & uv run pytest -q --tb=short
+    & uv run python -m pytest -q --tb=short
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Tests failed! Build aborted."
     }
@@ -66,20 +85,20 @@ if (-not $SkipTests) {
 }
 
 # 3. PyInstaller Build
-Write-Host "`n[3/4] Building PyInstaller onedir bundle..." -ForegroundColor Yellow
-& uv run --extra build pyinstaller --noconfirm --distpath dist --workpath build/temp build/adc.spec
+Write-Host "`n[3/4] Building PyInstaller onedir bundle into $DistPath..." -ForegroundColor Yellow
+& uv run --extra build python -m PyInstaller --noconfirm --distpath $DistPath --workpath build/temp build/adc.spec
 if ($LASTEXITCODE -ne 0) {
     Write-Error "PyInstaller build failed!"
 }
 
 
 # Verify output
-$ExePath = "dist/DiskCleanUp/DiskCleanUp.exe"
+$ExePath = "$DistPath/DiskCleanUp/DiskCleanUp.exe"
 if (-not (Test-Path $ExePath)) {
     Write-Error "Expected executable not found at $ExePath!"
 }
 
-$BundleSizeBytes = (Get-ChildItem -Path "dist/DiskCleanUp" -Recurse | Measure-Object -Property Length -Sum).Sum
+$BundleSizeBytes = (Get-ChildItem -Path "$DistPath/DiskCleanUp" -Recurse | Measure-Object -Property Length -Sum).Sum
 $BundleSizeMB = [math]::Round($BundleSizeBytes / 1MB, 2)
 Write-Host "  Bundle size: $BundleSizeMB MB (target <= 60 MB)" -ForegroundColor Green
 
@@ -101,7 +120,7 @@ IMPORTANT:
 REQUIREMENTS:
 - Windows 10 (version 19044+) or Windows 11 (64-bit).
 - Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11).
-"@ | Set-Content -Path "dist/DiskCleanUp/HOW-TO-RUN.txt" -Encoding utf8
+"@ | Set-Content -Path "$DistPath/DiskCleanUp/HOW-TO-RUN.txt" -Encoding utf8
 
 # Self-check verify
 Write-Host "  Running --self-check on built binary..." -ForegroundColor Gray
@@ -128,15 +147,15 @@ if (-not $SkipInstaller) {
         & $IsccPath "/DMyAppVersion=$AppVersion" "build/installer.iss"
         if ($LASTEXITCODE -eq 0) {
             # Compute SHA256
-            $InstallerFile = Get-ChildItem -Path "dist" -Filter "*.exe" | Where-Object { $_.Name -like "*Setup*" } | Select-Object -First 1
+            $InstallerFile = Get-ChildItem -Path $DistPath -Filter "*.exe" | Where-Object { $_.Name -like "*Setup*" } | Select-Object -First 1
             if ($InstallerFile) {
                 $Hash = (Get-FileHash -Path $InstallerFile.FullName -Algorithm SHA256).Hash
-                "$Hash  $($InstallerFile.Name)" | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding utf8
+                "$Hash  $($InstallerFile.Name)" | Set-Content -Path "$DistPath/SHA256SUMS.txt" -Encoding utf8
                 Write-Host "  Installer: $($InstallerFile.FullName)" -ForegroundColor Green
                 Write-Host "  SHA256: $Hash" -ForegroundColor Green
             }
         } else {
-            Get-ChildItem -Path "dist" -Filter "*Setup*.exe" | Remove-Item -Force -ErrorAction SilentlyContinue
+            Get-ChildItem -Path $DistPath -Filter "*Setup*.exe" | Remove-Item -Force -ErrorAction SilentlyContinue
             Write-Error "Inno Setup compilation failed with exit code $LASTEXITCODE"
         }
     } else {
@@ -149,6 +168,6 @@ if (-not $SkipInstaller) {
 
 Write-Host "`n============================================================" -ForegroundColor Cyan
 Write-Host "  Build completed successfully!" -ForegroundColor Green
-Write-Host "  Output: dist/DiskCleanUp/" -ForegroundColor Green
+Write-Host "  Output: $DistPath/DiskCleanUp/" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Cyan
 

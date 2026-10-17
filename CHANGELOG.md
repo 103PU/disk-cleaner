@@ -5,6 +5,16 @@ All notable changes to **Disk CleanUp** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] - 2026-10-18
+
+### 🧠 Deep Cleaning: AI Agent Sessions & Dev Sweeper Expansion
+- **Antigravity CLI (agy) Sweeper**: Safely purges accumulated `transcript.jsonl`, `transcript_full.jsonl`, task logs, and old SQLite sessions older than 48 hours to the Recycle Bin while protecting the active session.
+- **AI Coding Caches**: Added dedicated clean targets for Kiro-Cli semantic cache (`kas`), GitHub Copilot runtime packages, and Orca updates & daemon cache.
+- **Docker Builder Cache**: Integrated `docker builder prune -f` target for purging dangling build cache and unused container layers.
+- **Non-blocking uv cache prune**: Added `--force` and multi-exit-code tolerance to prevent `uv cache prune` from hanging indefinitely on running background agent processes.
+- **54 Curated Cleanup Targets**: Extended catalogue from 49 to 54 targets across all developer and AI workflows.
+- **UI & Build Hardening**: Fixed history view column stretching, mandatory confirm overlay z-index, and added fallback directory handling in `build.ps1`.
+
 ---
 
 ## [2.0.0] - 2026-09-11

@@ -17,6 +17,7 @@ venv/
 build/temp/
 build/adc/
 dist/
+dist_dev/
 installer/Output/
 *.spec.bak
 
@@ -33,6 +34,7 @@ reports/
 # --- Editor / OS noise ---
 .vscode/
 .idea/
+.mcp.json
 Thumbs.db
 desktop.ini
 *.lnk

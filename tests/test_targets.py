@@ -43,6 +43,7 @@ USER_STATE_IDS = frozenset({
     "claude_projects",           # conversation transcripts; nothing regenerates them
     "windows_logs",              # the only record of a failed servicing operation
     "crash_dumps",               # the evidence for a crash that already happened
+    "antigravity_sessions",      # agy transcripts and session logs
 })
 
 
@@ -50,8 +51,8 @@ USER_STATE_IDS = frozenset({
 # Shape of the table
 # ---------------------------------------------------------------------------
 def test_catalogue_has_the_spec_rows() -> None:
-    """SPEC 5 lists 49 rows across seven sections."""
-    assert len(cat.catalog()) == 49
+    """SPEC 5 lists 49 rows across seven sections, now extended to 54."""
+    assert len(cat.catalog()) == 54
 
 
 def test_ids_are_unique() -> None:

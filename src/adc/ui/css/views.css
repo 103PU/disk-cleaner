@@ -639,8 +639,8 @@
  */
 .hist {
   display: grid;
-  grid-template-columns: minmax(21rem, 23rem) minmax(0, 1fr);
-  gap: var(--sp-5);
+  grid-template-columns: minmax(18rem, 21rem) minmax(0, 1fr);
+  gap: var(--sp-4);
   align-items: start;
 }
 
@@ -855,7 +855,7 @@
 .hist__table-wrap { overflow-x: auto; }
 .hist__table { width: 100%; border-collapse: collapse; }
 .hist__table--vols { min-width: 24rem; }
-.hist__table--targets { min-width: 42rem; }
+.hist__table--targets { width: 100%; min-width: 0; }
 
 /* A caption centres itself by default, which would leave the only label in the pane with
    no left edge to read down. */
@@ -990,7 +990,10 @@
    and wrong for that. The colour is already --text-muted (components.css:601) and stays
    there -- a --text-main dimmed to look secondary is what this whole sheet refuses. */
 .settings__fields .field__help {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
+  color: var(--text-dim);
+  line-height: 1.35;
+  margin-top: 2px;
 }
 
 /*

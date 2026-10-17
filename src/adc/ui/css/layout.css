@@ -504,6 +504,11 @@
   background: var(--overlay);
 }
 
+.overlay--mandatory {
+  z-index: 100;
+  background: rgba(0, 0, 0, 0.85);
+}
+
 /* The bridge-is-gone screen (ui.js:744). It is the one panel that has to be readable
    when nothing else in the app worked, so it depends on no component and on no
    layout above it: an opaque page, a box, and four elements inside it. Opaque rather

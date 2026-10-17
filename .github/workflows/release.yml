@@ -43,7 +43,7 @@ jobs:
 
 
       - name: Run quality gate tests
-        run: uv run pytest -q --tb=short
+        run: uv run python -m pytest -q --tb=short
 
       - name: Build standalone bundle and installer
         run: pwsh -File build.ps1 -SkipTests
@@ -52,7 +52,7 @@ jobs:
         shell: pwsh
         run: |
           $Tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "${{ github.event.inputs.tag }}" }
-          if (-not $Tag) { $Tag = "v2.2.0" }
+          if (-not $Tag) { $Tag = "v2.7.0" }
           $ZipName = "DiskCleanUp-$Tag-windows-x64-portable.zip"
           Compress-Archive -Path "dist/DiskCleanUp" -DestinationPath "dist/$ZipName" -Force
           
@@ -81,11 +81,11 @@ jobs:
             Windows 64-bit disk reclamation utility and multi-volume storage analyzer.
 
             ### ✨ What's New in this Release:
-            - **🎨 Modern Soft-SaaS UI & Bento Grid**: Tái thiết kế toàn bộ Dashboard Overview phong cách Bento Grid hiện đại, tỷ lệ cân đối, hiệu ứng hover mượt mà và nền sáng thanh lịch.
-            - **🧹 Streamlined Clean Dock & Smart Badges**: Thanh tác vụ dọn dẹp dạng floating dock nhỏ gọn, nút bấm tối giản, hệ thống status badge sắc nét, trực quan.
-            - **📁 Project Sweeper Folder Picker**: Tích hợp bộ chọn thư mục native Windows Explorer, gộp nút Quét/Dừng 2 trạng thái với hiệu ứng radar scanning pulse.
-            - **⏰ Automated Schedule & Auto-Updater**: Tự động dọn dẹp định kỳ an toàn theo lịch Windows Task Scheduler và kiểm tra/tải bản cập nhật trực tiếp trong app.
-            - **🛡️ Installer & Engine Reliability**: Cải thiện độ tin cậy của bộ cài Inno Setup, tự động giải phóng process cũ và tối ưu hiệu năng quét.
+            - **🧠 Deep Cleaning: AI Agent Sessions**: Quét & dọn dẹp an toàn các phiên chat cũ (>48h), task logs, SQLite WAL phình to của Antigravity CLI (`agy`), Kiro-Cli (`kas`), GitHub Copilot CLI, và Orca updater.
+            - **⚡ Non-blocking uv cache prune**: Tự động vượt qua các process con ngầm với cờ `--force`, giải phóng hàng GB cache gói Python.
+            - **🐳 Docker Builder Cache**: Dọn dẹp layer thừa và dangling build cache của Docker daemon.
+            - **📋 Extended Catalogue**: Mở rộng từ 49 lên 54 targets chuyên sâu bảo vệ dung lượng ổ C:.
+            - **🖥️ Responsive UI & History Layout**: Tối ưu co giãn bảng dữ liệu lịch sử, xử lý overlay xác nhận xóa an toàn.
 
             ### 📥 Download Options (Tải về sử dụng)
 

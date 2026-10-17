@@ -475,16 +475,21 @@
     if (!ids.length) { return null; }
     var tbody = ui.el('tbody', null, ids.map(function (id) {
       var o = per[id] || {};
+      var stats = [];
+      if (o.files_deleted) { stats.push(i18n.t('history.col.deleted') + ': ' + i18n.fmtInt(o.files_deleted)); }
+      if (o.files_locked) { stats.push(i18n.t('history.col.locked') + ': ' + i18n.fmtInt(o.files_locked)); }
+      if (o.denied) { stats.push(i18n.t('history.col.denied') + ': ' + i18n.fmtInt(o.denied)); }
+      var sub = stats.length
+        ? ui.el('span', { class: 'hist__note', text: stats.join(' · ') })
+        : null;
+
       return ui.el('tr', null, [
-        ui.el('td', {
-          class: 'hist__td hist__cell-name',
-          text: displayName(o.target_id || id)
-        }),
+        ui.el('td', { class: 'hist__td hist__cell-name' }, [
+          ui.el('span', { text: displayName(o.target_id || id) }),
+          sub
+        ]),
         /* reclaimed is measured, so fmtBytes -- same reasoning as detailStats(). */
         numCell(i18n.fmtBytes(o.reclaimed)),
-        numCell(i18n.fmtInt(o.files_deleted)),
-        numCell(i18n.fmtInt(o.files_locked)),
-        numCell(i18n.fmtInt(o.denied)),
         noteCell(o)
       ]);
     }));
@@ -493,9 +498,9 @@
         ui.el('caption', { class: 'hist__caption', i18n: 'history.per_target' }),
         ui.el('thead', null, [
           ui.el('tr', null, [
-            th('history.col.target'), th('history.col.reclaimed'),
-            th('history.col.deleted'), th('history.col.locked'),
-            th('history.col.denied'), th('history.col.note')
+            th('history.col.target'),
+            th('history.col.reclaimed'),
+            th('history.col.note')
           ])
         ]),
         tbody
