@@ -29,12 +29,13 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Literal, Protocol
 
 from . import platform_win as win
@@ -588,6 +589,269 @@ class RecycleDelete:
             result.files_deleted += found.files_by_child.get(original, 0)
             if os.path.normcase(original) in dir_set:
                 result.dirs_deleted += 1
+
+# ---------------------------------------------------------------------------
+# 1b. AgySessionDelete -- Antigravity sessions with process & session atomicity
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class AgySessionDelete(RecycleDelete):
+    """RecycleDelete specialised for Antigravity (agy) sessions.
+
+    # ponytail: active detection uses presence locks and summaries table; upgrade if agy adds IPC/daemon socket.
+    Prevents deleting active sessions (processes holding presence locks or running
+    in conversation_summaries.db) and preserves sessions atomically instead of
+    shredding individual files inside brain/.
+    """
+
+    @staticmethod
+    def _get_active_session_ids(base_dir: str) -> set[str]:
+        active: set[str] = set()
+        presence_dir = os.path.join(base_dir, 'presence')
+        if os.path.isdir(presence_dir):
+            try:
+                for entry in os.scandir(presence_dir):
+                    if entry.name.endswith('.lock'):
+                        sid = entry.name[:-5]
+                        try:
+                            os.rename(entry.path, entry.path)
+                        except OSError:
+                            active.add(sid)
+            except OSError:
+                pass
+
+        db_path = os.path.join(base_dir, 'conversation_summaries.db')
+        if os.path.isfile(db_path):
+            try:
+                uri = f'file:{db_path}?mode=ro'
+                with sqlite3.connect(uri, uri=True, timeout=1.0) as con:
+                    rows = con.execute(
+                        "SELECT conversation_id FROM conversation_summaries "
+                        "WHERE not_fully_idle = 1 OR status = 'CASCADE_RUN_STATUS_RUNNING'"
+                    ).fetchall()
+                    for (r_sid,) in rows:
+                        if r_sid:
+                            active.add(str(r_sid))
+            except Exception:
+                pass
+        return active
+
+    @staticmethod
+    def _dir_latest_mtime(path: str) -> float:
+        latest = 0.0
+        try:
+            latest = os.path.getmtime(path)
+            for root, _dirs, files in os.walk(path):
+                for f in files:
+                    try:
+                        m = os.path.getmtime(os.path.join(root, f))
+                        if m > latest:
+                            latest = m
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return latest
+
+    @staticmethod
+    def _dir_stats(path: str) -> tuple[int, int]:
+        files = 0
+        total_bytes = 0
+        try:
+            for root, _dirs, fnames in os.walk(path):
+                for f in fnames:
+                    try:
+                        total_bytes += os.path.getsize(os.path.join(root, f))
+                        files += 1
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return files, total_bytes
+
+    @staticmethod
+    def _cleanup_stale_metadata(base_dir: str, sids: list[str]) -> None:
+        if not sids:
+            return
+        presence_dir = os.path.join(base_dir, 'presence')
+        for sid in sids:
+            lk = os.path.join(presence_dir, f'{sid}.lock')
+            if os.path.isfile(lk):
+                try:
+                    os.remove(lk)
+                except OSError:
+                    pass
+
+        db_path = os.path.join(base_dir, 'conversation_summaries.db')
+        if os.path.isfile(db_path):
+            try:
+                with sqlite3.connect(db_path, timeout=2.0) as con:
+                    placeholders = ','.join('?' for _ in sids)
+                    con.execute(
+                        f'DELETE FROM conversation_summaries WHERE conversation_id IN ({placeholders})',
+                        sids,
+                    )
+            except Exception:
+                pass
+
+    def execute(self, ctx: CleanContext) -> StrategyResult:
+        result = StrategyResult(dry_run=ctx.dry_run)
+        if not win.IS_WINDOWS:
+            result.ok = False
+            result.skipped_reason = 'the Recycle Bin API is Windows-only'
+            return result
+
+        base_dir = ''
+        for p in ctx.paths:
+            candidate = os.path.dirname(os.path.normpath(p))
+            if os.path.basename(os.path.normpath(p)).lower() in ('brain', 'conversations', 'log', 'crashes'):
+                base_dir = candidate
+                break
+
+        active_ids = self._get_active_session_ids(base_dir) if base_dir else set()
+        cutoff = time.time() - ctx.min_age_hours * 3600 if ctx.min_age_hours > 0 else None
+        excluded_total = 0
+        stale_sids_deleted: list[str] = []
+
+        for root in ctx.paths:
+            _abort_if_cancelled(ctx.cancel, f'cleaning {ctx.target_id}')
+            norm_root = os.path.normpath(root)
+            leaf = os.path.basename(norm_root).lower()
+
+            if leaf == 'brain':
+                stale_dirs: list[str] = []
+                try:
+                    checked_root = ctx.guard.check(root)
+                except ExcludedPathError:
+                    excluded_total += 1
+                    continue
+
+                if not os.path.isdir(checked_root):
+                    continue
+
+                try:
+                    entries = list(os.scandir(checked_root))
+                except OSError:
+                    result.denied += 1
+                    continue
+
+                for entry in entries:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    sid = entry.name
+                    if sid in active_ids:
+                        result.skipped_recent += 1
+                        continue
+
+                    latest_mtime = self._dir_latest_mtime(entry.path)
+                    if cutoff is not None and latest_mtime > cutoff:
+                        result.skipped_recent += 1
+                        continue
+
+                    stale_dirs.append(entry.path)
+
+                guarded_dirs, dirs_excluded = _guarded(ctx, stale_dirs)
+                excluded_total += dirs_excluded
+
+                if ctx.dry_run:
+                    for _, dir_path in guarded_dirs:
+                        f_count, b_count = self._dir_stats(dir_path)
+                        result.files_deleted += f_count
+                        result.dirs_deleted += 1
+                        result.bytes_deleted += b_count
+                    continue
+
+                for _orig_dir, checked_dir in guarded_dirs:
+                    _abort_if_cancelled(ctx.cancel, f'recycling {ctx.target_id}')
+                    f_count, b_count = self._dir_stats(checked_dir)
+                    shell = win.recycle_delete([checked_dir])
+                    if shell.ok:
+                        result.dirs_deleted += 1
+                        result.files_deleted += f_count
+                        result.bytes_deleted += b_count
+                        stale_sids_deleted.append(os.path.basename(checked_dir))
+                    else:
+                        result.denied += 1
+
+            elif leaf == 'conversations':
+                stale_files: list[str] = []
+                try:
+                    checked_root = ctx.guard.check(root)
+                except ExcludedPathError:
+                    excluded_total += 1
+                    continue
+
+                if not os.path.isdir(checked_root):
+                    continue
+
+                try:
+                    entries = list(os.scandir(checked_root))
+                except OSError:
+                    result.denied += 1
+                    continue
+
+                for entry in entries:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    name = entry.name
+                    sid = name.split('.db')[0] if '.db' in name else name
+                    if sid in active_ids:
+                        result.skipped_recent += 1
+                        continue
+
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        result.denied += 1
+                        continue
+
+                    if cutoff is not None and st.st_mtime > cutoff:
+                        result.skipped_recent += 1
+                        continue
+
+                    stale_files.append(entry.path)
+
+                guarded_files, files_excluded = _guarded(ctx, stale_files)
+                excluded_total += files_excluded
+
+                if ctx.dry_run:
+                    for _, file_path in guarded_files:
+                        try:
+                            result.bytes_deleted += os.path.getsize(file_path)
+                        except OSError:
+                            pass
+                        result.files_deleted += 1
+                    continue
+
+                for _orig_file, checked_file in guarded_files:
+                    _abort_if_cancelled(ctx.cancel, f'recycling {ctx.target_id}')
+                    f_size = 0
+                    try:
+                        f_size = os.path.getsize(checked_file)
+                    except OSError:
+                        pass
+                    shell = win.recycle_delete([checked_file])
+                    if shell.ok:
+                        result.files_deleted += 1
+                        result.bytes_deleted += f_size
+                    else:
+                        result.denied += 1
+
+            else:
+                res = super().execute(replace(ctx, paths=(root,)))
+                result.files_deleted += res.files_deleted
+                result.dirs_deleted += res.dirs_deleted
+                result.bytes_deleted += res.bytes_deleted
+                result.skipped_recent += res.skipped_recent
+                result.files_locked += res.files_locked
+                result.denied += res.denied
+                result.notes.extend(res.notes)
+
+        if not ctx.dry_run and stale_sids_deleted and base_dir:
+            self._cleanup_stale_metadata(base_dir, stale_sids_deleted)
+
+        if excluded_total:
+            result.notes.append(f'{excluded_total} path(s) skipped by a user exclusion')
+        return result
 
 # ---------------------------------------------------------------------------
 # 2. HardDelete -- pure caches, and the paths the shell cannot address

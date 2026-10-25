@@ -207,7 +207,7 @@ def test_risk_tiers_follow_the_spec_definitions(target_id: str, risk: Risk) -> N
     assert cat.by_id(target_id).risk is risk
 
 
-def test_dangerous_rows_are_the_expected_five() -> None:
+def test_dangerous_rows_are_the_expected_six() -> None:
     """A row drifting into DANGEROUS must be a deliberate edit, not a surprise."""
     assert {target.id for target in cat.by_risk(Risk.DANGEROUS)} == {
         "component_store",
@@ -215,6 +215,7 @@ def test_dangerous_rows_are_the_expected_five() -> None:
         "docker_vhdx_compact",
         "wsl_distro_vhdx",
         "vss_manage",
+        "antigravity_sessions",
     }
 
 

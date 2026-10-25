@@ -17,6 +17,7 @@ tests are built around three rules:
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from adc.engine.guard import Guard, OutsideRootError
 from adc.engine.jobs import CancelledError, CancelToken
 from adc.engine.strategies import (
     Advise,
+    AgySessionDelete,
     CleanContext,
     HardDelete,
     RecycleDelete,
@@ -507,3 +509,58 @@ def test_advise_touches_nothing_and_explains_in_both_languages(tree: Path) -> No
     assert result.notes == ["handled by: docker_prune"]
     assert logged == [(strategy.reason_vi, strategy.reason_en)]
     assert Advise.reversible is True
+
+
+def test_agy_session_delete_preserves_active_and_recent_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = tmp_path / "agy"
+    brain = base / "brain"
+    convs = base / "conversations"
+    presence = base / "presence"
+    brain.mkdir(parents=True)
+    convs.mkdir(parents=True)
+    presence.mkdir(parents=True)
+
+    act_sid = "active-uuid-1"
+    (presence / f"{act_sid}.lock").write_text("")
+    (brain / act_sid / "steps" / "1").mkdir(parents=True)
+    (brain / act_sid / "steps" / "1" / "output.txt").write_text("hello")
+    (convs / f"{act_sid}.db").write_text("sqlite")
+
+    rec_sid = "recent-uuid-2"
+    (brain / rec_sid).mkdir(parents=True)
+    (brain / rec_sid / "file.txt").write_text("recent")
+    (convs / f"{rec_sid}.db").write_text("sqlite")
+
+    stale_sid = "stale-uuid-3"
+    (brain / stale_sid).mkdir(parents=True)
+    (brain / stale_sid / "file.txt").write_text("stale")
+    (convs / f"{stale_sid}.db").write_text("sqlite")
+
+    old_time = time.time() - 800 * 3600
+    os.utime(str(brain / stale_sid / "file.txt"), (old_time, old_time))
+    os.utime(str(brain / stale_sid), (old_time, old_time))
+    os.utime(str(convs / f"{stale_sid}.db"), (old_time, old_time))
+
+    monkeypatch.setattr(AgySessionDelete, "_get_active_session_ids", staticmethod(lambda base_dir: {act_sid}))
+
+    guard = Guard(roots=(str(brain), str(convs)))
+    ctx = CleanContext(
+        target_id="antigravity_sessions",
+        paths=(str(brain), str(convs)),
+        guard=guard,
+        cancel=CancelToken(),
+        dry_run=True,
+        min_age_hours=720,
+    )
+
+    strat = AgySessionDelete()
+    res = strat.execute(ctx)
+
+    assert res.skipped_recent >= 2
+    assert res.files_deleted == 2
+    assert res.dirs_deleted == 1
+    assert (brain / act_sid).exists()
+    assert (convs / f"{act_sid}.db").exists()
+    assert (brain / rec_sid).exists()
+    assert (convs / f"{rec_sid}.db").exists()
+    assert (brain / stale_sid).exists()

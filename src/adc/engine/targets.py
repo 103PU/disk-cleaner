@@ -53,7 +53,15 @@ from .resolvers import (
     ToolPresence,
     ToolQuery,
 )
-from .strategies import Advise, HardDelete, RecycleDelete, Strategy, ToolCommand, WinNative
+from .strategies import (
+    Advise,
+    AgySessionDelete,
+    HardDelete,
+    RecycleDelete,
+    Strategy,
+    ToolCommand,
+    WinNative,
+)
 
 
 class Category(str, Enum):
@@ -440,7 +448,7 @@ _AI_ML: Final[tuple[Target, ...]] = (
         rebuild_cost_en="The next install re-downloads the browser.",
     ),
     Target(
-        id="antigravity_sessions", category=Category.AI_ML, risk=Risk.CAUTION,
+        id="antigravity_sessions", category=Category.AI_ML, risk=Risk.DANGEROUS,
         name_vi="Phiên chat Antigravity (agy)", name_en="Antigravity sessions (agy)",
         desc_vi="Lịch sử transcript, task log và SQLite sessions cũ của Antigravity CLI.",
         desc_en="Historical transcripts, task logs and SQLite sessions from Antigravity CLI.",
@@ -450,10 +458,10 @@ _AI_ML: Final[tuple[Target, ...]] = (
             StaticPath(r"~\.gemini\antigravity-cli\log"),
             StaticPath(r"~\.gemini\antigravity-cli\crashes"),
         )),
-        strategy=RecycleDelete(),
-        min_age_hours=48,
-        est_note_vi="Giữ lại file mới hơn 48 h để bảo toàn phiên làm việc đang chạy.",
-        est_note_en="Keeps files newer than 48 h to preserve active coding sessions.",
+        strategy=AgySessionDelete(),
+        min_age_hours=720,
+        est_note_vi="Giữ lại phiên đang chạy (process lock) và phiên mới hơn 30 ngày để bảo toàn công việc.",
+        est_note_en="Keeps active sessions (process lock) and sessions newer than 30 days to preserve work.",
     ),
     Target(
         id="kiro_cache", category=Category.AI_ML, risk=Risk.REBUILDABLE,
