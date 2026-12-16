@@ -82,7 +82,9 @@
         }
       } else if (key === 'attrs') {
         for (var a in v) {
-          if (Object.prototype.hasOwnProperty.call(v, a)) { node.setAttribute(a, String(v[a])); }
+          if (Object.prototype.hasOwnProperty.call(v, a) && v[a] !== null && v[a] !== undefined) {
+            node.setAttribute(a, String(v[a]));
+          }
         }
       } else if (key in node) { node[key] = v; }
       else { node.setAttribute(key, String(v)); }
@@ -196,9 +198,7 @@
     if (o.i18n || o.title || o.actions) {
       var titles = el('div', { class: 'card__titles' }, [
         o.i18n ? el('h2', { class: 'card__title', i18n: o.i18n })
-               : (o.title ? el('h2', { class: 'card__title', text: o.title }) : null),
-        o.sub ? el('p', { class: 'card__sub', i18n: o.sub })
-              : (o.subText ? el('p', { class: 'card__sub', text: o.subText }) : null)
+               : (o.title ? el('h2', { class: 'card__title', text: o.title }) : null)
       ]);
       head = el('header', { class: 'card__head' }, [
         o.icon ? icon(o.icon, 'card__ico') : null,
@@ -328,14 +328,10 @@
       box,
       el('div', { class: 'trow__main' }, [
         el('label', { class: 'trow__name', attrs: { for: id }, text: o.name || o.id }),
-        el('p', { class: 'trow__desc', text: o.desc || '' }),
         meta,
         o.disabled && o.reason
           ? el('p', { class: 'trow__why', id: id + '-why', text: o.reason })
-          : null,
-        /* The Docker note and its kin: an estimate that is a file size, not a
-           reclaimable amount. Shown next to the number, in words, always. */
-        o.note ? el('p', { class: 'trow__note', text: o.note }) : null
+          : null
       ]),
       right
     ]);
@@ -664,7 +660,6 @@
     return el('div', { class: 'empty' }, [
       icon(o.icon || 'icon-info', 'empty__ico'),
       el('h3', { class: 'empty__title', i18n: o.i18n }),
-      o.body ? el('p', { class: 'empty__body', i18n: o.body }) : null,
       o.text ? el('p', { class: 'empty__detail', text: o.text }) : null,
       o.action ? el('div', { class: 'empty__action' }, o.action) : null
     ]);
@@ -686,7 +681,6 @@
       icon('icon-soon', 'soon__ico'),
       el('h3', { class: 'soon__title', i18n: o.i18n }),
       el('p', { class: 'soon__phase', i18n: 'soon.phase' }),
-      o.body ? el('p', { class: 'soon__body', i18n: o.body }) : null,
       o.items && o.items.length
         ? el('ul', { class: 'soon__list' }, o.items.map(function (key) {
           return el('li', { class: 'soon__item' }, [
@@ -698,18 +692,14 @@
     ]);
   }
 
-  /* A labelled row for the Settings view: label + control + optional help text. */
+  /* A labelled row for Settings/Schedule: compact label + control, no description blurb. */
   function field(opts) {
     var o = opts || {};
     var control = o.control;
     if (control && o.id) { control.id = o.id; }
-    var helpText = o.help ? i18n.t(o.help) : '';
-    return el('div', { class: 'field', attrs: helpText ? { title: helpText } : null }, [
+    return el('div', { class: 'field' }, [
       el('label', { class: 'field__label', i18n: o.i18n, attrs: o.id ? { for: o.id } : null }),
-      el('div', { class: 'field__control' }, [
-        control,
-        o.help ? el('p', { class: 'field__help', i18n: o.help }) : null
-      ])
+      el('div', { class: 'field__control' }, [control])
     ]);
   }
   /* --- modal confirm -------------------------------------------------------------- */
@@ -923,7 +913,7 @@
       i18n: 'updater.update_now',
       variant: 'primary',
       icon: 'icon-refresh',
-      class: 'btn--gradient btn--update-now',
+      class: 'btn--update-now',
       on: { click: startUpdate }
     });
 

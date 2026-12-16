@@ -410,13 +410,6 @@
     }
     dom.adminRelaunch.addEventListener('click', relaunch);
 
-    var promoBtn = byId('promo-schedule-btn');
-    if (promoBtn) {
-      promoBtn.addEventListener('click', function () {
-        go('schedule');
-      });
-    }
-
     if (dom.themeToggle) {
       dom.themeToggle.addEventListener('click', toggleTheme);
     }

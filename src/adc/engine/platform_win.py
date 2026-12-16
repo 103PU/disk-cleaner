@@ -15,8 +15,10 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import threading
 from ctypes import wintypes
 from dataclasses import dataclass
+from typing import Any
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -58,9 +60,55 @@ DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
 # GetCompressedFileSizeW returns this on failure.
 INVALID_FILE_SIZE = 0xFFFFFFFF
 
+# --- FindFirstFileExW (Fast NTFS/Win32 Directory Enumeration) --------------
+FIND_EX_INFO_BASIC = 1
+FIND_EX_SEARCH_NAME_MATCH = 0
+FIND_FIRST_EX_LARGE_FETCH = 2
+FILE_ATTRIBUTE_DIRECTORY = 0x0010
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+ERROR_FILE_NOT_FOUND = 2
+ERROR_PATH_NOT_FOUND = 3
+ERROR_NO_MORE_FILES = 18
+_WINDOWS_EPOCH_DIFF_S = 11_644_473_600.0
+_HNS_PER_SEC = 10_000_000.0
+
+
+class WIN32_FIND_DATAW(ctypes.Structure):
+    """Win32 directory entry returned by ``FindFirstFileExW`` / ``FindNextFileW``."""
+
+    _fields_ = (
+        ("dwFileAttributes", wintypes.DWORD),
+        ("ftCreationTime", wintypes.FILETIME),
+        ("ftLastAccessTime", wintypes.FILETIME),
+        ("ftLastWriteTime", wintypes.FILETIME),
+        ("nFileSizeHigh", wintypes.DWORD),
+        ("nFileSizeLow", wintypes.DWORD),
+        ("dwReserved0", wintypes.DWORD),
+        ("dwReserved1", wintypes.DWORD),
+        ("cFileName", wintypes.WCHAR * 260),
+        ("cAlternateFileName", wintypes.WCHAR * 14),
+    )
+
+
+def filetime_to_unix(low: int, high: int) -> float:
+    """Convert a Win32 ``FILETIME`` (100ns ticks since 1601) to Unix seconds."""
+    ticks = (high << 32) | low
+    if ticks <= 0:
+        return 0.0
+    return (ticks / _HNS_PER_SEC) - _WINDOWS_EPOCH_DIFF_S
+
 
 class UnsupportedPlatformError(RuntimeError):
     """Raised when a Win32-only helper is called on a non-Windows host."""
+
+
+_DLL_LOCK = threading.Lock()
+_KERNEL32_CACHE: ctypes.WinDLL | None = None
+_SHELL32_CACHE: ctypes.WinDLL | None = None
+_RSTRTMGR_CACHE: ctypes.WinDLL | None = None
+_USER32_CACHE: ctypes.WinDLL | None = None
+_FIND_FUNCS_READY = False
+_COMPRESSED_SIZE_READY = False
 
 
 def _require_windows(what: str) -> None:
@@ -69,18 +117,67 @@ def _require_windows(what: str) -> None:
 
 
 def _kernel32() -> ctypes.WinDLL:
+    global _KERNEL32_CACHE
     _require_windows("kernel32")
-    return ctypes.WinDLL("kernel32", use_last_error=True)
+    if _KERNEL32_CACHE is None:
+        with _DLL_LOCK:
+            if _KERNEL32_CACHE is None:
+                _KERNEL32_CACHE = ctypes.WinDLL("kernel32", use_last_error=True)
+    return _KERNEL32_CACHE
 
 
 def _shell32() -> ctypes.WinDLL:
+    global _SHELL32_CACHE
     _require_windows("shell32")
-    return ctypes.WinDLL("shell32", use_last_error=True)
+    if _SHELL32_CACHE is None:
+        with _DLL_LOCK:
+            if _SHELL32_CACHE is None:
+                _SHELL32_CACHE = ctypes.WinDLL("shell32", use_last_error=True)
+    return _SHELL32_CACHE
 
 
 def _rstrtmgr() -> ctypes.WinDLL:
+    global _RSTRTMGR_CACHE
     _require_windows("rstrtmgr")
-    return ctypes.WinDLL("rstrtmgr", use_last_error=True)
+    if _RSTRTMGR_CACHE is None:
+        with _DLL_LOCK:
+            if _RSTRTMGR_CACHE is None:
+                _RSTRTMGR_CACHE = ctypes.WinDLL("rstrtmgr", use_last_error=True)
+    return _RSTRTMGR_CACHE
+
+
+def _user32() -> ctypes.WinDLL:
+    global _USER32_CACHE
+    _require_windows("user32")
+    if _USER32_CACHE is None:
+        with _DLL_LOCK:
+            if _USER32_CACHE is None:
+                _USER32_CACHE = ctypes.WinDLL("user32", use_last_error=True)
+    return _USER32_CACHE
+
+
+def fast_find_funcs() -> tuple[Any, Any, Any]:
+    """Return cached ``(FindFirstFileExW, FindNextFileW, FindClose)`` callables."""
+    global _FIND_FUNCS_READY
+    k32 = _kernel32()
+    if not _FIND_FUNCS_READY:
+        with _DLL_LOCK:
+            if not _FIND_FUNCS_READY:
+                k32.FindFirstFileExW.argtypes = [
+                    wintypes.LPCWSTR,
+                    ctypes.c_int,
+                    ctypes.c_void_p,
+                    ctypes.c_int,
+                    ctypes.c_void_p,
+                    wintypes.DWORD,
+                ]
+                k32.FindFirstFileExW.restype = wintypes.HANDLE
+                k32.FindNextFileW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+                k32.FindNextFileW.restype = wintypes.BOOL
+                k32.FindClose.argtypes = [wintypes.HANDLE]
+                k32.FindClose.restype = wintypes.BOOL
+                _FIND_FUNCS_READY = True
+    return k32.FindFirstFileExW, k32.FindNextFileW, k32.FindClose
 
 
 def _raise_last_error(func_name: str, path: str | None = None) -> None:
@@ -117,10 +214,15 @@ def get_size_on_disk(path: str) -> int | None:
     ``None`` -- not an exception and not zero -- is deliberate: the caller must
     be able to fall back to ``st_size`` rather than silently report 0 B.
     """
+    global _COMPRESSED_SIZE_READY
     _require_windows("GetCompressedFileSizeW")
     k32 = _kernel32()
-    k32.GetCompressedFileSizeW.argtypes = [wintypes.LPCWSTR, wintypes.LPDWORD]
-    k32.GetCompressedFileSizeW.restype = wintypes.DWORD
+    if not _COMPRESSED_SIZE_READY:
+        with _DLL_LOCK:
+            if not _COMPRESSED_SIZE_READY:
+                k32.GetCompressedFileSizeW.argtypes = [wintypes.LPCWSTR, wintypes.LPDWORD]
+                k32.GetCompressedFileSizeW.restype = wintypes.DWORD
+                _COMPRESSED_SIZE_READY = True
 
     high = wintypes.DWORD(0)
     ctypes.set_last_error(0)

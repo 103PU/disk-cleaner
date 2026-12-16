@@ -159,22 +159,36 @@ _DEV: Final[tuple[Target, ...]] = (
     Target(
         id="uv_cache", category=Category.DEV, risk=Risk.REBUILDABLE,
         name_vi="Cache uv (Python)", name_en="uv cache (Python)",
-        desc_vi="Wheel và source uv đã tải. Dùng prune, không xoá thô.",
-        desc_en="uv's downloaded wheels and sources; pruned, never raw-deleted.",
+        desc_vi="Wheel và kho cache uv đã tải; dọn bằng lệnh uv cache clean.",
+        desc_en="uv's downloaded wheels and archives; cleared cleanly via uv cache clean.",
         resolver=ToolQuery(("uv", "cache", "dir")),
-        strategy=ToolCommand(("uv", "cache", "prune", "--force"), ok_codes=(0, 1, 2)),
-        est_note_vi="venv hardlink vào đây: chỗ trống có thể tăng ít hơn.",
-        est_note_en="Live venvs hardlink into this; free space may rise by less.",
+        strategy=ToolCommand(("uv", "cache", "clean", "--force"), ok_codes=(0, 1, 2)),
+        est_note_vi=(
+            "venv hardlink cùng ổ vẫn an toàn; "
+            "dung lượng trống tăng ngay với gói không còn liên kết."
+        ),
+        est_note_en=(
+            "Same-volume hardlinked venvs stay intact; "
+            "unlinked cache space frees immediately."
+        ),
         rebuild_cost_vi="Lần cài kế tiếp tải lại ~1.8 GB.",
         rebuild_cost_en="The next install re-downloads ~1.8 GB.",
     ),
     Target(
         id="npm_cache", category=Category.DEV, risk=Risk.SAFE,
-        name_vi="Cache npm", name_en="npm cache",
+        name_vi="Cache npm (_cacache)", name_en="npm cache (_cacache)",
         desc_vi="Gói npm đã tải (_cacache). npm tự tải lại khi cần.",
         desc_en="npm's _cacache of downloaded packages; refetched on demand.",
-        resolver=ToolQuery(("npm", "config", "get", "cache")),
+        resolver=ToolQuery(("npm", "config", "get", "cache"), subpath="_cacache"),
         strategy=ToolCommand(("npm", "cache", "clean", "--force")),
+    ),
+    Target(
+        id="npm_npx_cache", category=Category.DEV, risk=Risk.SAFE,
+        name_vi="Cache gói tạm npx (_npx)", name_en="npx ephemeral package cache (_npx)",
+        desc_vi="Môi trường gói tạm do npx tải về trong npm-cache; tự cài lại khi gọi npx.",
+        desc_en="Ephemeral package environments downloaded by npx; reinstalled on demand.",
+        resolver=ToolQuery(("npm", "config", "get", "cache"), subpath="_npx"),
+        strategy=HardDelete(),
     ),
     Target(
         id="pnpm_store", category=Category.DEV, risk=Risk.SAFE,
@@ -263,6 +277,129 @@ _DEV: Final[tuple[Target, ...]] = (
         rebuild_cost_vi="Build Maven kế tiếp tải lại artifact.",
         rebuild_cost_en="The next Maven build re-downloads the artifacts.",
     ),
+    Target(
+        id="go_build_cache", category=Category.DEV, risk=Risk.SAFE,
+        name_vi="Cache build Go (GOCACHE)", name_en="Go build cache (GOCACHE)",
+        desc_vi="Object biên dịch trung gian của Go, tự dựng lại khi build.",
+        desc_en="Intermediate Go compiler artifacts; automatically rebuilt on build.",
+        resolver=ToolQuery(("go", "env", "GOCACHE")),
+        strategy=ToolCommand(("go", "clean", "-cache")),
+    ),
+    Target(
+        id="bun_cache", category=Category.DEV, risk=Risk.REBUILDABLE,
+        name_vi="Cache gói Bun", name_en="Bun package cache",
+        desc_vi="Gói JS/TS đã tải trong kho cài đặt toàn cục của Bun.",
+        desc_en="Downloaded JS/TS packages in Bun's global install cache.",
+        resolver=StaticPath(r"~\.bun\install\cache"),
+        strategy=HardDelete(),
+        rebuild_cost_vi="Lần bun install kế tiếp sẽ tải lại gói.",
+        rebuild_cost_en="The next bun install re-downloads packages.",
+    ),
+    Target(
+        id="deno_cache", category=Category.DEV, risk=Risk.REBUILDABLE,
+        name_vi="Cache Deno", name_en="Deno cache",
+        desc_vi="Module, npm và bytecode biên dịch đã tải của Deno.",
+        desc_en="Deno's cached modules, npm registry downloads and compiled files.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\deno\deps"),
+            StaticPath(r"%LOCALAPPDATA%\deno\npm"),
+            StaticPath(r"%LOCALAPPDATA%\deno\gen"),
+        )),
+        strategy=HardDelete(),
+        rebuild_cost_vi="Lần chạy Deno kế tiếp sẽ tải và biên dịch lại dependency.",
+        rebuild_cost_en="The next Deno run re-fetches and recompiles dependencies.",
+    ),
+    Target(
+        id="poetry_cache", category=Category.DEV, risk=Risk.REBUILDABLE,
+        name_vi="Cache Poetry (Python)", name_en="Poetry cache (Python)",
+        desc_vi="Artifact và cache gói Poetry; giữ nguyên thư mục virtualenvs.",
+        desc_en="Poetry package artifacts and cache; virtualenvs are left untouched.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\pypoetry\Cache\artifacts"),
+            StaticPath(r"%LOCALAPPDATA%\pypoetry\Cache\cache"),
+        )),
+        strategy=HardDelete(),
+        rebuild_cost_vi="Lần poetry install kế tiếp tải lại wheel.",
+        rebuild_cost_en="The next poetry install re-downloads wheels.",
+    ),
+    Target(
+        id="composer_cache", category=Category.DEV, risk=Risk.REBUILDABLE,
+        name_vi="Cache Composer (PHP)", name_en="Composer cache (PHP)",
+        desc_vi="Gói zip và metadata repo đã tải của PHP Composer.",
+        desc_en="Downloaded package archives and repo metadata for PHP Composer.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\Composer\files"),
+            StaticPath(r"%LOCALAPPDATA%\Composer\repo"),
+        )),
+        strategy=HardDelete(),
+        rebuild_cost_vi="Lần composer install kế tiếp tải lại gói PHP.",
+        rebuild_cost_en="The next composer install re-downloads PHP packages.",
+    ),
+    Target(
+        id="chocolatey_cache", category=Category.DEV, risk=Risk.SAFE,
+        name_vi="Cache tải về Chocolatey", name_en="Chocolatey download cache",
+        desc_vi="File cài đặt HTTP tạm do Chocolatey giữ lại sau khi cài gói.",
+        desc_en="Temporary HTTP installer downloads kept by Chocolatey after install.",
+        resolver=AnyOf((
+            StaticPath(r"%PROGRAMDATA%\ChocolateyHttpCache"),
+            StaticPath(r"%PROGRAMDATA%\chocolatey\cache"),
+            StaticPath(r"%LOCALAPPDATA%\Temp\chocolatey"),
+        )),
+        strategy=HardDelete(),
+        admin_required=True,
+    ),
+    Target(
+        id="electron_builder_cache", category=Category.DEV, risk=Risk.REBUILDABLE,
+        name_vi="Cache Electron & node-gyp", name_en="Electron & node-gyp caches",
+        desc_vi="Binary runtime Electron, công cụ đóng gói và header C++ node-gyp.",
+        desc_en="Cached Electron binaries, electron-builder tools and node-gyp headers.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\electron\Cache"),
+            StaticPath(r"%LOCALAPPDATA%\electron-builder\Cache"),
+            StaticPath(r"%LOCALAPPDATA%\node-gyp\Cache"),
+        )),
+        strategy=HardDelete(),
+        rebuild_cost_vi="Lần build app Electron/native kế tiếp tải lại binary.",
+        rebuild_cost_en="The next Electron or native module build re-downloads binaries.",
+    ),
+    Target(
+        id="dart_pub_cache", category=Category.DEV, risk=Risk.REBUILDABLE,
+        name_vi="Cache Dart / Flutter Pub", name_en="Dart / Flutter Pub cache",
+        desc_vi="Gói Pub đã tải và cache máy chủ Dart; giữ nguyên bin và global_packages.",
+        desc_en="Downloaded Pub packages and Dart server cache; keeps bin/ and global_packages.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\Pub\Cache\hosted"),
+            StaticPath(r"%LOCALAPPDATA%\Pub\Cache\hosted-hashes"),
+            StaticPath(r"%LOCALAPPDATA%\Pub\Cache\git\cache"),
+            StaticPath(r"%LOCALAPPDATA%\Pub\Cache\_temp"),
+            StaticPath(r"%LOCALAPPDATA%\.dartServer"),
+        )),
+        strategy=HardDelete(),
+        rebuild_cost_vi="Lần flutter/dart pub get kế tiếp tải lại gói.",
+        rebuild_cost_en="The next flutter/dart pub get re-downloads packages.",
+    ),
+    Target(
+        id="typescript_cache", category=Category.DEV, risk=Risk.REBUILDABLE,
+        name_vi="Cache TypeScript ATA", name_en="TypeScript ATA cache",
+        desc_vi="Cache tự động tải kiểu @types của máy chủ ngôn ngữ TypeScript.",
+        desc_en="Automatic Type Acquisition (@types) cache of the TypeScript language server.",
+        resolver=StaticPath(r"%LOCALAPPDATA%\Microsoft\TypeScript"),
+        strategy=HardDelete(),
+        rebuild_cost_vi="IDE tự tải lại @types khi mở dự án JS/TS.",
+        rebuild_cost_en="IDE automatically re-fetches @types when opening JS/TS projects.",
+    ),
+    Target(
+        id="puccinialin_cache", category=Category.DEV, risk=Risk.SAFE,
+        name_vi="Cache bootstrap Rust / Maturin (puccinialin)",
+        name_en="Rust / Maturin bootstrap cache (puccinialin)",
+        desc_vi="Bộ cài toolchain Rust tạm thời do maturin và puccinialin tải về khi build wheel.",
+        desc_en="Temporary Rust toolchain archives cached by maturin and puccinialin.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\puccinialin\puccinialin\Cache"),
+            StaticPath(r"%LOCALAPPDATA%\puccinialin\cache"),
+        )),
+        strategy=HardDelete(),
+    ),
 )
 
 # ---------------------------------------------------------------------------
@@ -306,6 +443,55 @@ _BROWSER: Final[tuple[Target, ...]] = (
         rebuild_cost_vi="Tải lại ~4 GB.",
         rebuild_cost_en="Re-downloads ~4 GB.",
     ),
+    Target(
+        id="firefox_caches", category=Category.BROWSER, risk=Risk.SAFE,
+        name_vi="Cache Firefox (mọi profile)", name_en="Firefox caches (all profiles)",
+        desc_vi="Cache đĩa, khởi động và jump list của mọi profile Firefox.",
+        desc_en="Disk, startup and jump-list caches across all Firefox profiles.",
+        resolver=AnyOf((
+            GlobPath(r"%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\cache2", dirs_only=True),
+            GlobPath(r"%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\startupCache", dirs_only=True),
+            GlobPath(r"%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\jumpListCache", dirs_only=True),
+        )),
+        strategy=HardDelete(),
+        est_note_vi="Đóng Firefox trước khi dọn để tránh file bị khoá.",
+        est_note_en="Close Firefox first to avoid locked cache files.",
+    ),
+    Target(
+        id="brave_caches", category=Category.BROWSER, risk=Risk.SAFE,
+        name_vi="Cache Brave (mọi profile)", name_en="Brave caches (all profiles)",
+        desc_vi="Cache HTTP, code, GPU và Service Worker của từng profile Brave.",
+        desc_en="HTTP, code, GPU and Service Worker caches of every Brave profile.",
+        resolver=ChromiumProfiles(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data"),
+        strategy=HardDelete(),
+        est_note_vi="Đóng Brave trước khi dọn để giải phóng tối đa.",
+        est_note_en="Close Brave first for maximum reclaim.",
+    ),
+    Target(
+        id="opera_caches", category=Category.BROWSER, risk=Risk.SAFE,
+        name_vi="Cache Opera / Opera GX", name_en="Opera / Opera GX caches",
+        desc_vi="Cache HTTP, code, GPU và Service Worker của Opera Stable và Opera GX.",
+        desc_en="HTTP, code, GPU and Service Worker caches of Opera Stable and Opera GX.",
+        resolver=AnyOf((
+            ChromiumProfiles(r"%LOCALAPPDATA%\Opera Software\Opera Stable"),
+            ChromiumProfiles(r"%LOCALAPPDATA%\Opera Software\Opera GX Stable"),
+            StaticPath(r"%LOCALAPPDATA%\Opera Software\Opera Stable\Cache"),
+            StaticPath(r"%LOCALAPPDATA%\Opera Software\Opera Stable\Code Cache"),
+            StaticPath(r"%LOCALAPPDATA%\Opera Software\Opera Stable\GPUCache"),
+            StaticPath(r"%LOCALAPPDATA%\Opera Software\Opera GX Stable\Cache"),
+            StaticPath(r"%LOCALAPPDATA%\Opera Software\Opera GX Stable\Code Cache"),
+            StaticPath(r"%LOCALAPPDATA%\Opera Software\Opera GX Stable\GPUCache"),
+        )),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="vivaldi_caches", category=Category.BROWSER, risk=Risk.SAFE,
+        name_vi="Cache Vivaldi (mọi profile)", name_en="Vivaldi caches (all profiles)",
+        desc_vi="Cache HTTP, code, GPU và Service Worker của từng profile Vivaldi.",
+        desc_en="HTTP, code, GPU and Service Worker caches of every Vivaldi profile.",
+        resolver=ChromiumProfiles(r"%LOCALAPPDATA%\Vivaldi\User Data"),
+        strategy=HardDelete(),
+    ),
 )
 
 # ---------------------------------------------------------------------------
@@ -330,14 +516,32 @@ _IDE: Final[tuple[Target, ...]] = (
     ),
     Target(
         id="vscode_cache", category=Category.IDE, risk=Risk.SAFE,
-        name_vi="Cache HTTP (VS Code)", name_en="HTTP cache (VS Code)",
-        desc_vi="Cache mạng của Electron trong VS Code.",
-        desc_en="VS Code's Electron network cache.",
-        resolver=StaticPath(r"%APPDATA%\Code\Cache"),
+        name_vi="Cache HTTP & GPU (VS Code)", name_en="HTTP & GPU caches (VS Code)",
+        desc_vi="Cache mạng, code và GPU/WebGPU của Electron trong VS Code.",
+        desc_en="VS Code's Electron HTTP, code and GPU/WebGPU caches.",
+        resolver=AnyOf((
+            StaticPath(r"%APPDATA%\Code\Cache"),
+            StaticPath(r"%APPDATA%\Code\Code Cache"),
+            StaticPath(r"%APPDATA%\Code\GPUCache"),
+            StaticPath(r"%APPDATA%\Code\DawnGraphiteCache"),
+            StaticPath(r"%APPDATA%\Code\DawnWebGPUCache"),
+        )),
         strategy=HardDelete(),
     ),
     Target(
-        id="vscode_workspacestorage", category=Category.IDE, risk=Risk.CAUTION,
+        id="vscode_crashpad", category=Category.IDE, risk=Risk.SAFE,
+        name_vi="Crash dump VS Code (Crashpad)", name_en="VS Code crash dumps (Crashpad)",
+        desc_vi="Bản ghi crash dump cũ của tiến trình Electron/VS Code.",
+        desc_en="Old Electron/VS Code Crashpad crash reports and attachments.",
+        resolver=AnyOf((
+            StaticPath(r"%APPDATA%\Code\Crashpad\reports"),
+            StaticPath(r"%APPDATA%\Code\Crashpad\attachments"),
+        )),
+        strategy=HardDelete(),
+        min_age_hours=24,
+    ),
+    Target(
+        id="vscode_workspacestorage", category=Category.IDE, risk=Risk.DANGEROUS,
         name_vi="workspaceStorage (VS Code)", name_en="workspaceStorage (VS Code)",
         desc_vi="State theo từng workspace: file đang mở, undo, dữ liệu extension.",
         desc_en="Per-workspace state: open editors, undo history, extension data.",
@@ -378,7 +582,7 @@ _IDE: Final[tuple[Target, ...]] = (
         strategy=HardDelete(),
     ),
     Target(
-        id="claude_projects", category=Category.APP, risk=Risk.CAUTION,
+        id="claude_projects", category=Category.APP, risk=Risk.DANGEROUS,
         name_vi="Transcript project Claude Code", name_en="Claude Code project transcripts",
         desc_vi="Bản ghi hội thoại và memory theo project. Không tái tạo được.",
         desc_en="Per-project conversation transcripts and memory; not regenerable.",
@@ -387,6 +591,167 @@ _IDE: Final[tuple[Target, ...]] = (
         min_age_hours=24,
         est_note_vi="Giữ lại file mới hơn 24 h để không cắt phiên đang chạy.",
         est_note_en="Files newer than 24 h are kept so a live session survives.",
+    ),
+    Target(
+        id="visual_studio_cache", category=Category.IDE, risk=Risk.SAFE,
+        name_vi="Cache Visual Studio & Roslyn", name_en="Visual Studio & Roslyn caches",
+        desc_vi="ComponentModelCache, MEF backup và cache phân tích mã Roslyn.",
+        desc_en="ComponentModelCache, MEF cache backups and Roslyn analyzer caches.",
+        resolver=AnyOf((
+            GlobPath(
+                r"%LOCALAPPDATA%\Microsoft\VisualStudio\*\ComponentModelCache",
+                dirs_only=True,
+            ),
+            GlobPath(
+                r"%LOCALAPPDATA%\Microsoft\VisualStudio\*\MEFCacheBackup",
+                dirs_only=True,
+            ),
+            StaticPath(r"%LOCALAPPDATA%\Microsoft\VisualStudio\Roslyn\Cache"),
+            StaticPath(r"%LOCALAPPDATA%\Microsoft\WebsiteCache"),
+        )),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="jetbrains_logs", category=Category.IDE, risk=Risk.SAFE,
+        name_vi="Log IDE JetBrains", name_en="JetBrains IDE logs",
+        desc_vi="Nhật ký phiên làm việc cũ của các IDE JetBrains.",
+        desc_en="Historical session logs written by JetBrains IDEs.",
+        resolver=GlobPath(r"%LOCALAPPDATA%\JetBrains\*\log", dirs_only=True),
+        strategy=HardDelete(),
+        min_age_hours=24,
+    ),
+    Target(
+        id="zed_cache", category=Category.IDE, risk=Risk.SAFE,
+        name_vi="Cache & log Zed Editor", name_en="Zed Editor cache & logs",
+        desc_vi="Cache tạm và file log cũ của trình soạn thảo Zed.",
+        desc_en="Temporary cache and old logs of Zed Editor.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\Zed\cache"),
+            StaticPath(r"%LOCALAPPDATA%\Zed\logs"),
+        )),
+        strategy=HardDelete(),
+        min_age_hours=24,
+    ),
+    Target(
+        id="zed_agent_cache", category=Category.IDE, risk=Risk.REBUILDABLE,
+        name_vi="Cache external agents của Zed (npx)",
+        name_en="Zed external agents registry cache (npx)",
+        desc_vi="Các gói runtime ACP agent do Zed tải về trong external_agents.",
+        desc_en="Downloaded ACP external agent runtime packages managed by Zed.",
+        resolver=StaticPath(r"%LOCALAPPDATA%\Zed\external_agents\registry\npx"),
+        strategy=HardDelete(),
+        rebuild_cost_vi="Zed sẽ tự tải lại gói agent ngoài khi mở tính năng AI.",
+        rebuild_cost_en="Zed automatically re-downloads external agent packages on next use.",
+    ),
+    Target(
+        id="squirrel_temp", category=Category.APP, risk=Risk.SAFE,
+        name_vi="Gói cập nhật thừa Squirrel", name_en="Squirrel updater temp packages",
+        desc_vi="File cài đặt thừa do trình tự cập nhật Electron/Squirrel để lại.",
+        desc_en="Leftover installer packages left behind by Electron/Squirrel updaters.",
+        resolver=StaticPath(r"%LOCALAPPDATA%\SquirrelTemp"),
+        strategy=HardDelete(),
+        min_age_hours=24,
+    ),
+    Target(
+        id="spotify_cache", category=Category.APP, risk=Risk.SAFE,
+        name_vi="Cache nhạc đệm & trình duyệt Spotify", name_en="Spotify stream & browser cache",
+        desc_vi="Cache stream và trình duyệt nhúng Spotify; giữ nguyên nhạc tải offline.",
+        desc_en="Spotify streaming and embedded browser cache; offline downloads untouched.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\Spotify\Data"),
+            StaticPath(r"%LOCALAPPDATA%\Spotify\Browser\Cache"),
+        )),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="teams_cache", category=Category.APP, risk=Risk.SAFE,
+        name_vi="Cache Microsoft Teams", name_en="Microsoft Teams cache",
+        desc_vi="Cache mạng, code và WebView của ứng dụng Microsoft Teams.",
+        desc_en="Network, code and WebView caches of Microsoft Teams.",
+        resolver=AnyOf((
+            StaticPath(r"%APPDATA%\Microsoft\Teams\Cache"),
+            StaticPath(r"%APPDATA%\Microsoft\Teams\Code Cache"),
+            StaticPath(r"%APPDATA%\Microsoft\Teams\GPUCache"),
+            StaticPath(
+                r"%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe"
+                r"\LocalCache\Microsoft\MSTeams\EBWebView\Default\Cache"
+            ),
+            StaticPath(
+                r"%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe"
+                r"\LocalCache\Microsoft\MSTeams\EBWebView\Default\Code Cache"
+            ),
+            StaticPath(
+                r"%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe"
+                r"\LocalCache\Microsoft\MSTeams\EBWebView\Default\GPUCache"
+            ),
+            StaticPath(
+                r"%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe"
+                r"\LocalCache\Microsoft\MSTeams\EBWebView\Default\Service Worker\CacheStorage"
+            ),
+        )),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="slack_cache", category=Category.APP, risk=Risk.SAFE,
+        name_vi="Cache ứng dụng Slack", name_en="Slack desktop cache",
+        desc_vi="Cache HTTP, code, GPU và Service Worker của Slack.",
+        desc_en="HTTP, code, GPU and Service Worker caches of Slack.",
+        resolver=AnyOf((
+            StaticPath(r"%APPDATA%\Slack\Cache"),
+            StaticPath(r"%APPDATA%\Slack\Code Cache"),
+            StaticPath(r"%APPDATA%\Slack\GPUCache"),
+            StaticPath(r"%APPDATA%\Slack\Service Worker\CacheStorage"),
+        )),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="telegram_cache", category=Category.APP, risk=Risk.SAFE,
+        name_vi="Cache media Telegram Desktop", name_en="Telegram Desktop media cache",
+        desc_vi="Ảnh và video đệm trong Telegram, không đụng phiên đăng nhập.",
+        desc_en="Cached images and media in Telegram; login session is untouched.",
+        resolver=AnyOf((
+            GlobPath(r"%APPDATA%\Telegram Desktop\tdata\user_data*\cache", dirs_only=True),
+            GlobPath(r"%APPDATA%\Telegram Desktop\tdata\user_data*\media_cache", dirs_only=True),
+        )),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="obs_logs_cache", category=Category.APP, risk=Risk.SAFE,
+        name_vi="Log & cache trình duyệt OBS Studio", name_en="OBS Studio logs & browser cache",
+        desc_vi="Nhật ký, crash dump và cache nguồn trình duyệt của OBS Studio.",
+        desc_en="Logs, crash dumps and browser-source cache of OBS Studio.",
+        resolver=AnyOf((
+            StaticPath(r"%APPDATA%\obs-studio\logs"),
+            StaticPath(r"%APPDATA%\obs-studio\crashes"),
+            StaticPath(r"%APPDATA%\obs-studio\plugin_config\obs-browser\Cache"),
+            StaticPath(r"%APPDATA%\obs-studio\plugin_config\obs-browser\Code Cache"),
+            StaticPath(r"%APPDATA%\obs-studio\plugin_config\obs-browser\GPUCache"),
+            StaticPath(r"%APPDATA%\obs-studio\plugin_config\obs-browser\DawnGraphiteCache"),
+            StaticPath(r"%APPDATA%\obs-studio\plugin_config\obs-browser\DawnWebGPUCache"),
+            StaticPath(
+                r"%APPDATA%\obs-studio\plugin_config\obs-browser\Service Worker\CacheStorage"
+            ),
+        )),
+        strategy=HardDelete(),
+        min_age_hours=24,
+    ),
+    Target(
+        id="outlook_new_cache", category=Category.APP, risk=Risk.SAFE,
+        name_vi="Cache Outlook (mới)", name_en="New Outlook (Olk) cache",
+        desc_vi="Cache WebView, tệp đệm và log cũ của Outlook mới; không đụng cấu hình tài khoản.",
+        desc_en="WebView cache and old logs of New Outlook; account config untouched.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\Microsoft\Olk\cache"),
+            StaticPath(r"%LOCALAPPDATA%\Microsoft\Olk\logs"),
+            StaticPath(r"%LOCALAPPDATA%\Microsoft\Olk\EBWebView\Default\Cache"),
+            StaticPath(r"%LOCALAPPDATA%\Microsoft\Olk\EBWebView\Default\Code Cache"),
+            StaticPath(r"%LOCALAPPDATA%\Microsoft\Olk\EBWebView\Default\GPUCache"),
+            StaticPath(
+                r"%LOCALAPPDATA%\Microsoft\Olk\EBWebView\Default\Service Worker\CacheStorage"
+            ),
+        )),
+        strategy=HardDelete(),
+        min_age_hours=24,
     ),
 )
 
@@ -460,8 +825,14 @@ _AI_ML: Final[tuple[Target, ...]] = (
         )),
         strategy=AgySessionDelete(),
         min_age_hours=720,
-        est_note_vi="Giữ lại phiên đang chạy (process lock) và phiên mới hơn 30 ngày để bảo toàn công việc.",
-        est_note_en="Keeps active sessions (process lock) and sessions newer than 30 days to preserve work.",
+        est_note_vi=(
+            "Giữ lại phiên đang chạy (process lock) và phiên mới hơn 30 ngày "
+            "để bảo toàn công việc."
+        ),
+        est_note_en=(
+            "Keeps active sessions (process lock) and sessions newer than 30 days "
+            "to preserve work."
+        ),
     ),
     Target(
         id="kiro_cache", category=Category.AI_ML, risk=Risk.REBUILDABLE,
@@ -483,12 +854,48 @@ _AI_ML: Final[tuple[Target, ...]] = (
     ),
     Target(
         id="orca_cache", category=Category.AI_ML, risk=Risk.SAFE,
-        name_vi="Cache & updater Orca", name_en="Orca cache & updater",
-        desc_vi="Bản tải pending và cache daemon host của Orca.",
-        desc_en="Pending downloads and daemon host cache of Orca.",
+        name_vi="Cache, log & updater Orca", name_en="Orca cache, logs & updater",
+        desc_vi="Bản tải pending, log cũ và cache runtime của Orca.",
+        desc_en="Pending downloads, logs and runtime caches of Orca.",
         resolver=AnyOf((
             StaticPath(r"%LOCALAPPDATA%\orca-updater\pending"),
             StaticPath(r"%LOCALAPPDATA%\Orca\daemon-host"),
+            StaticPath(r"%APPDATA%\orca\logs"),
+            StaticPath(r"%APPDATA%\orca\Cache"),
+            StaticPath(r"%APPDATA%\orca\Code Cache"),
+            StaticPath(r"%APPDATA%\orca\GPUCache"),
+            StaticPath(r"%APPDATA%\orca\DawnGraphiteCache"),
+            StaticPath(r"%APPDATA%\orca\DawnWebGPUCache"),
+            StaticPath(r"%APPDATA%\orca\GrShaderCache"),
+        )),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="grok_cli_cache", category=Category.AI_ML, risk=Risk.SAFE,
+        name_vi="Bản tải cập nhật & cache Grok CLI",
+        name_en="Grok CLI installer downloads & cache",
+        desc_vi="Gói cập nhật cũ đã tải, marketplace cache và log tạm của Grok CLI.",
+        desc_en="Leftover updater downloads, marketplace cache and logs of Grok CLI.",
+        resolver=AnyOf((
+            StaticPath(r"~\.grok\downloads"),
+            StaticPath(r"~\.grok\marketplace-cache"),
+            StaticPath(r"~\.grok\logs"),
+        )),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="ai_router_logs", category=Category.AI_ML, risk=Risk.SAFE,
+        name_vi="Log Headroom & bản sao lưu cũ 9Router",
+        name_en="Headroom proxy logs & old 9Router DB backups",
+        desc_vi=(
+            "Nhật ký proxy Headroom và các file sao lưu SQLite .bak cũ của 9Router; "
+            "giữ nguyên DB chính."
+        ),
+        desc_en="Headroom proxy logs and old 9Router SQLite .bak backups; active DB untouched.",
+        resolver=AnyOf((
+            StaticPath(r"~\.headroom\logs"),
+            StaticPath(r"%APPDATA%\9router\db\backups"),
+            GlobPath(r"%APPDATA%\9router\db\*.bak*"),
         )),
         strategy=HardDelete(),
     ),
@@ -552,6 +959,36 @@ _TEMP: Final[tuple[Target, ...]] = (
         est_note_en="Explorer holds these open; it usually has to be restarted.",
         rebuild_cost_vi="Thumbnail dựng lại dần khi mở lại từng thư mục.",
         rebuild_cost_en="Thumbnails rebuild gradually as folders are reopened.",
+    ),
+    Target(
+        id="winget_cache", category=Category.TEMP, risk=Risk.SAFE,
+        name_vi="Cache bộ cài WinGet", name_en="WinGet installer cache",
+        desc_vi="Bộ cài tải về tạm thời của Windows Package Manager (WinGet).",
+        desc_en="Temporary downloaded installers kept by Windows Package Manager.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\Temp\WinGet"),
+            StaticPath(
+                r"%LOCALAPPDATA%\Packages"
+                r"\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalCache"
+            ),
+        )),
+        strategy=HardDelete(),
+        min_age_hours=24,
+    ),
+    Target(
+        id="ms_store_cache", category=Category.TEMP, risk=Risk.SAFE,
+        name_vi="Cache Microsoft Store & chẩn đoán",
+        name_en="Microsoft Store & diagnostics cache",
+        desc_vi="Cache Store, gói chẩn đoán cũ và URL chứng chỉ Cryptnet.",
+        desc_en="Store cache, old diagnostics and Cryptnet URL certificate cache.",
+        resolver=AnyOf((
+            StaticPath(
+                r"%LOCALAPPDATA%\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache"
+            ),
+            StaticPath(r"%LOCALAPPDATA%\ElevatedDiagnostics"),
+            StaticPath(r"~\AppData\LocalLow\Microsoft\CryptnetUrlCache"),
+        )),
+        strategy=HardDelete(),
     ),
 )
 
@@ -708,6 +1145,53 @@ _SYSTEM: Final[tuple[Target, ...]] = (
         admin_required=True,
         est_note_vi="Tắt pagefile làm crash dump không ghi được và app lớn dễ hết bộ nhớ.",
         est_note_en="Disabling it breaks crash dumps and starves large apps of memory.",
+    ),
+    Target(
+        id="directx_shader_cache", category=Category.SYSTEM, risk=Risk.SAFE,
+        name_vi="Cache Shader DirectX (D3DSCache)", name_en="DirectX Shader Cache (D3DSCache)",
+        desc_vi="Shader đồ hoạ DirectX đã biên dịch, Windows tự tạo lại khi cần.",
+        desc_en="Compiled DirectX graphics shaders; regenerated on demand by Windows.",
+        resolver=StaticPath(r"%LOCALAPPDATA%\D3DSCache"),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="gpu_shader_caches", category=Category.SYSTEM, risk=Risk.SAFE,
+        name_vi="Cache Shader GPU (NVIDIA / AMD / Intel)",
+        name_en="GPU Shader Caches (NVIDIA / AMD / Intel)",
+        desc_vi="Cache shader đã biên dịch của driver đồ hoạ NVIDIA, AMD và Intel.",
+        desc_en="Compiled graphics shader caches of NVIDIA, AMD and Intel drivers.",
+        resolver=AnyOf((
+            StaticPath(r"%LOCALAPPDATA%\NVIDIA\DXCache"),
+            StaticPath(r"%LOCALAPPDATA%\NVIDIA\GLCache"),
+            StaticPath(r"%LOCALAPPDATA%\NVIDIA\OptixCache"),
+            StaticPath(r"%LOCALAPPDATA%\NVIDIA Corporation\NV_Cache"),
+            StaticPath(r"%LOCALAPPDATA%\AMD\DxCache"),
+            StaticPath(r"%LOCALAPPDATA%\AMD\GLCache"),
+            StaticPath(r"%LOCALAPPDATA%\AMD\VkCache"),
+            StaticPath(r"%LOCALAPPDATA%\Intel\ShaderCache"),
+            StaticPath(r"%LOCALAPPDATA%\Intel\ShaderCache2"),
+            StaticPath(r"~\AppData\LocalLow\Intel\ShaderCache"),
+            StaticPath(r"~\AppData\LocalLow\Intel\ShaderCache2"),
+            StaticPath(r"~\AppData\LocalLow\NVIDIA\PerDriverVersion\DXCache"),
+            StaticPath(r"~\AppData\LocalLow\AMD\DxCache"),
+        )),
+        strategy=HardDelete(),
+    ),
+    Target(
+        id="windows_defender_cache", category=Category.SYSTEM, risk=Risk.SAFE,
+        name_vi="Cache & log cũ Windows Defender",
+        name_en="Windows Defender cache & old logs",
+        desc_vi="Cache quét và log hỗ trợ cũ của Defender; không đụng mẫu virus.",
+        desc_en="Old Defender scan cache and support logs; definitions untouched.",
+        resolver=AnyOf((
+            StaticPath(
+                r"%PROGRAMDATA%\Microsoft\Windows Defender\Scans\History\CacheManager"
+            ),
+            StaticPath(r"%PROGRAMDATA%\Microsoft\Windows Defender\Support"),
+        )),
+        strategy=HardDelete(),
+        admin_required=True,
+        min_age_hours=24,
     ),
 )
 

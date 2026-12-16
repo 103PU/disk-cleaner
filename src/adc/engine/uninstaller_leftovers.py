@@ -13,10 +13,11 @@ import stat
 import time
 import uuid
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from .fsutil import is_reparse
+from .fsutil import fast_iter_files, is_reparse
 from .jobs import CancelToken
 
 try:
@@ -166,37 +167,20 @@ def get_installed_software_names() -> set[str]:
 
 
 def _dir_size_and_files(
-    folder: str, token: CancelToken | None
+    folder: str, token: CancelToken | None, deadline: float | None = None
 ) -> tuple[int, int, float]:
     """Measure total size, file count, and latest mtime of a directory tree."""
     total_size = 0
     total_files = 0
     latest_mtime = 0.0
 
-    stack = [folder]
-    while stack:
-        if token is not None and token.cancelled:
-            break
-        curr = stack.pop()
-        try:
-            with os.scandir(curr) as it:
-                for entry in it:
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    attrs = getattr(st, "st_file_attributes", 0)
-                    if is_reparse(entry, attrs):
-                        continue
-                    if entry.is_dir(follow_symlinks=False):
-                        stack.append(entry.path)
-                    elif entry.is_file(follow_symlinks=False):
-                        total_size += st.st_size
-                        total_files += 1
-                        if st.st_mtime > latest_mtime:
-                            latest_mtime = st.st_mtime
-        except OSError:
-            continue
+    for _name, _path, sz, _attrs, mtime in fast_iter_files(
+        folder, cancel=token, deadline=deadline
+    ):
+        total_size += sz
+        total_files += 1
+        if mtime > latest_mtime:
+            latest_mtime = mtime
 
     return total_size, total_files, latest_mtime
 
@@ -234,22 +218,24 @@ def find_uninstaller_leftovers(
             roots.append(("ProgramData", prog_data))
 
     cutoff = time.time() - (min_age_days * 86400.0) if min_age_days > 0 else None
+    deadline = None if budget_s is None else t0 + budget_s
+    candidates: list[tuple[str, str, str, float]] = []
 
     for loc_name, root_dir in roots:
-        if token is not None and token.cancelled:
+        if token is not None and token.stopped:
             result.truncated = True
             break
-        if budget_s is not None and (time.monotonic() - t0) >= budget_s:
+        if deadline is not None and time.monotonic() >= deadline:
             result.truncated = True
             break
 
         try:
             with os.scandir(root_dir) as scanner:
                 for entry in scanner:
-                    if token is not None and token.cancelled:
+                    if token is not None and token.stopped:
                         result.truncated = True
                         break
-                    if budget_s is not None and (time.monotonic() - t0) >= budget_s:
+                    if deadline is not None and time.monotonic() >= deadline:
                         result.truncated = True
                         break
 
@@ -284,29 +270,55 @@ def find_uninstaller_leftovers(
                     if matched:
                         continue
 
-                    # Measure directory size and files
-                    size, files, latest_m = _dir_size_and_files(entry.path, token)
-                    if cutoff is not None and latest_m > cutoff:
-                        continue
-                    if size == 0 and files == 0:
-                        continue
-
-                    result.items.append(
-                        LeftoverItem(
-                            node_id=_node_id(),
-                            name=entry.name,
-                            path=entry.path,
-                            location=loc_name,
-                            size=size,
-                            files=files,
-                            mtime=latest_m if latest_m > 0 else st.st_mtime,
-                            reason_vi="Không tìm thấy phần mềm tương ứng đã cài đặt trên hệ thống",
-                            reason_en="No matching installed software found on the system",
-                        )
-                    )
-                    result.total_bytes += size
+                    candidates.append((loc_name, entry.name, entry.path, st.st_mtime))
         except OSError:
             continue
+
+    def _measure_candidate(
+        cand: tuple[str, str, str, float],
+    ) -> LeftoverItem | None:
+        if token is not None and token.stopped:
+            return None
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        loc_name, name, path, dir_mtime = cand
+        size, files, latest_m = _dir_size_and_files(path, token, deadline)
+        if cutoff is not None and latest_m > cutoff:
+            return None
+        if size == 0 and files == 0:
+            return None
+        return LeftoverItem(
+            node_id=_node_id(),
+            name=name,
+            path=path,
+            location=loc_name,
+            size=size,
+            files=files,
+            mtime=latest_m if latest_m > 0 else dir_mtime,
+            reason_vi="Không tìm thấy phần mềm tương ứng đã cài đặt trên hệ thống",
+            reason_en="No matching installed software found on the system",
+        )
+
+    if candidates and not result.truncated:
+        if len(candidates) <= 2:
+            for cand in candidates:
+                item = _measure_candidate(cand)
+                if item is not None:
+                    result.items.append(item)
+                    result.total_bytes += item.size
+        else:
+            workers = min(4, max(2, os.cpu_count() or 2), len(candidates))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="adc-left") as ex:
+                futs = [ex.submit(_measure_candidate, cand) for cand in candidates]
+                for fut in as_completed(futs):
+                    item = fut.result()
+                    if item is not None:
+                        result.items.append(item)
+                        result.total_bytes += item.size
+        if (token is not None and token.stopped) or (
+            deadline is not None and time.monotonic() >= deadline
+        ):
+            result.truncated = True
 
     # Sort largest first
     result.items.sort(key=lambda x: x.size, reverse=True)

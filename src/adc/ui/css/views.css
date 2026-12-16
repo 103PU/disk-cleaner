@@ -28,55 +28,73 @@
  * which are the two tokens measured for exactly that.
  */
 
+/* Consistent rhythm when a view stacks top-level cards directly inside .view (e.g. Explorer). */
+.view > .card + .card {
+  margin-top: var(--sp-4);
+}
+
 /* --- Overview ----------------------------------------------------------------- */
 
 /* The landing view answers "how bad is it" in one screen, so its three blocks stack and
    nothing inside them scrolls on a normal window. */
 .ov {
   display: grid;
-  gap: var(--sp-6);
+  gap: var(--sp-4);
   align-content: start;
 }
 
-/* The disks block is the only section here that is not a card: a heading over a grid of
-   cards reads as one group, and a card full of cards reads as a box in a box. */
+/* The disks block holds flat volume tiles inside the Volumes card. */
 .ov__block {
   display: grid;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
 }
 
 .ov__block-title {
-  font-size: var(--fs-lg);
+  font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text-main);
 }
 
-/* --- Overview, continued: inside the three blocks ----------------------------- */
-
-/* One row of volume cards on any window this app runs in, and no breakpoint to keep in
-   sync: auto-fit drops a track as the pane narrows. 14rem is the width at which a volume
-   name, its bar and its free figure are all still readable, which puts four cards on one
-   row at the 1280x860 default and three at the 1040 minimum (docs/02-SPEC.md 7.1). The
-   error and the empty state are single children (overview.js:200-213) and auto-fit
-   collapses the tracks they leave empty, so a refusal gets the whole block to centre
-   itself in rather than the first 14rem of it. */
 .ov__disks {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-  gap: var(--sp-4);
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: var(--sp-3);
+}
+
+.ov__disk-item {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  background: var(--surface-1);
+  border: 1px solid var(--border-card);
+  border-radius: var(--r-md);
+}
+
+.ov__disk-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.ov__disk-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
 }
 
 .ov__disk-row {
   display: flex;
   align-items: center;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
 }
 
 .ov__disk-info {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   min-width: 0;
 }
 
@@ -137,14 +155,6 @@
   font-size: var(--fs-sm);
   font-weight: 600;
   white-space: nowrap;
-}
-
-/* The not-NTFS condition is a word beside an icon (overview.js:184-188) and both have to
-   stay visible (docs/02-SPEC.md 7.3), so the row wraps rather than clipping the label. */
-.ov__disk-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
 }
 
 /* Start and Stop in one row. Stop is `hidden` between runs (overview.js:558) and
@@ -332,33 +342,22 @@
 /* --- the category list ---------------------------------------------------------- */
 
 .clean__cat {
-  transition: transform var(--dur) var(--spring), box-shadow var(--dur) var(--spring), border-color var(--dur) var(--ease);
-}
-.clean__cat:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-hover);
+  transition: box-shadow var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .clean__cat + .clean__cat {
-  margin-top: var(--sp-4);
+  margin-top: var(--sp-3);
 }
 
-/* Up to 49 rows spread across these cards (clean.js:209-216), so the body's --sp-4 gap and
-   --sp-5 padding come off: .trow already carries --sp-3 and a hairline of its own, and a
-   gap detaches every one of those hairlines from the row beneath it. Flush is also what
-   turns the tier rails into one unbroken column down the left edge -- the risk mix of a
-   whole category, read without reading a word (docs/02-SPEC.md 7.3). */
+/* Up to 49 rows spread across these cards (clean.js:209-216), so the body's gap and
+   padding come off: .trow already carries its own padding and hairline. */
 .clean__cat .card__body {
   gap: 0;
   padding: 0;
 }
 
-/* .card carries no overflow: hidden on purpose (components.css:118-122 -- it would slice
-   the focus ring off the checkboxes), so the last row has to round its own corners: a
-   dangerous row's fill and any hover are full-width rectangles and they square off outside
-   the card's --r-lg without this. */
 .clean__cat .trow:last-child {
   border-bottom: 0;
-  border-radius: 0 0 var(--r-lg) var(--r-lg);
+  border-radius: 0 0 var(--r-card) var(--r-card);
 }
 
 /* --- the per-category subtotal -------------------------------------------------- */
@@ -394,8 +393,8 @@
    a card head is not a dense row, and this one control ticks an entire category
    (docs/02-SPEC.md 7.4). */
 .clean__cat-toggle {
-  min-width: calc(var(--tap) * 3);
-  min-height: var(--tap);
+  min-width: 6.5rem;
+  min-height: 1.75rem;
 }
 
 /* --- the figure inside a row ---------------------------------------------------- */
@@ -493,19 +492,18 @@
  */
 .clean__footer {
   position: sticky;
-  bottom: var(--sp-4);
+  bottom: var(--sp-3);
   z-index: 10;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--sp-2) var(--sp-4);
-  margin: var(--sp-4) auto var(--sp-2) auto;
-  max-width: 680px;
-  padding: var(--sp-2) var(--sp-5);
+  margin: var(--sp-4) 0 var(--sp-2) 0;
+  padding: var(--sp-2) var(--sp-4);
   background: var(--surface-1);
   border: 1px solid var(--panel-border);
-  border-radius: var(--r-pill);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.22);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-hover);
 }
 
 /* Row one is the figures and the buttons, and the bar spans both columns underneath. The
@@ -657,7 +655,7 @@
    them (history.js:536-548, 577). */
 .hist__main {
   display: grid;
-  gap: var(--sp-6);
+  gap: var(--sp-4);
   align-content: start;
 }
 
@@ -761,12 +759,12 @@
 
 .hist__detail {
   display: grid;
-  gap: var(--sp-5);
+  gap: var(--sp-4);
   background: var(--surface-card);
   border: 1px solid var(--border-card);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-card);
-  padding: var(--sp-5);
+  padding: var(--sp-4);
 }
 .hist__detail .empty {
   padding: var(--sp-6) var(--sp-4);
@@ -783,13 +781,7 @@
   align-items: baseline;
   gap: var(--sp-2) var(--sp-4);
 }
-/* "{from} to {to}" over two second-precision timestamps (history.js:375-378) runs to about
-   fifty mono characters, past the pane's width at the minimum window, so the heading is
-   allowed a second line -- and deliberately sets no overflow-wrap, because the break
-   belongs at the spaces the range string already has and never inside a timestamp.
-   --fs-lg is .card__title's size: this heading ranks with the cards in the rail, not with
-   the topbar above it, and the pane's big numbers are the stat tiles below. */
-.hist__title { font-size: var(--fs-lg); font-weight: 600; line-height: 1.3; }
+.hist__title { font-size: var(--fs-md); font-weight: 600; line-height: 1.3; }
 
 /* A label and a figure. The label already carries its own colon (history.duration), so the
    gap is the only separator needed. */
@@ -873,7 +865,7 @@
    last. Bottom-aligned, because a header that wraps to two lines still belongs on the
    line the figures start on. */
 .hist__th {
-  padding: var(--sp-2) var(--sp-3);
+  padding: 6px var(--sp-3);
   border-bottom: 1px solid var(--panel-border);
   color: var(--text-muted);
   font-size: var(--fs-xs);
@@ -887,7 +879,7 @@
 /* Top, not middle: a name that wrapped to three lines, or a two-line note, must not drag
    the figures in its row off the line their column reads on. */
 .hist__td {
-  padding: var(--sp-2) var(--sp-3);
+  padding: 6px var(--sp-3);
   border-bottom: 1px solid var(--hairline);
   font-size: var(--fs-sm);
   vertical-align: top;
@@ -931,22 +923,22 @@
    "Saved." that is still on screen. */
 .settings {
   display: grid;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
 }
 
-/* The half render() throws away (settings.js:558-576), so the rhythm between the three
-   cards and the version line belongs here and not to anything inside them. */
 .settings__body {
   display: grid;
-  gap: var(--sp-6);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+  align-items: start;
 }
 
-/* Empty for all but the 2.4 seconds after a save (settings.js:211-224), and it sits ABOVE
-   the form: an empty <p> collapsing to nothing would shove all three cards down a line at
-   the moment the user is still pointing at the checkbox they just ticked, so the line is
-   reserved whether it says anything or not. --success because this is the only positive
-   signal the page gives -- every other one is a clamp or a refusal -- and the word carries
-   the meaning on its own for anyone who cannot see the colour. */
+.settings__col {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
 .settings__status {
   min-height: calc(var(--fs-sm) * 1.5);
   color: var(--success);
@@ -954,46 +946,21 @@
   font-weight: 600;
 }
 
-/* Bounded, and the CARD rather than the fields inside it: the widest control in this view
-   is a four-digit number box, and a rim drawn at the full 78rem content measure around a
-   form half that wide reads as a broken panel, while bounding only the fields would leave
-   the same emptiness inside the rim. Two thirds of the measure still holds a
-   C:\Users\...\AppData\Local exclusion line without wrapping it. */
 .settings__card {
-  max-width: calc(var(--content-max) * 2 / 3);
+  max-width: none;
 }
 
-/* One card body holds one of these (settings.js:85), so .card__body's gap never fires and
-   the spacing between fields is decided here. Far enough apart that a help sentence cannot
-   be read as belonging to the label beneath it: --sp-1 inside a field
-   (components.css:596), --sp-5 between them. */
 .settings__fields {
   display: grid;
-  gap: var(--sp-5);
+  gap: var(--sp-3);
   min-width: 0;
 }
 
-/* The hit target for the three bare checkboxes in this view, and the reason none of them
-   has to be var(--tap) tall itself -- the same trade components.css:281-283 makes for
-   .trow__box. ui.js:643 ties this label to its control with for/id, so a full-width
-   var(--tap) row toggles the box sitting under it (docs/02-SPEC.md 7.4). */
 .settings__fields .field__label {
   display: flex;
   align-items: center;
-  min-height: var(--tap);
+  min-height: 1.5rem;
   cursor: pointer;
-}
-
-/* Not small print in this view. This is the sentence that says an empty volume list means
-   every volume and that 0 hours means no age floor at all, and settings.js:66-76 has a
-   screen reader read it out WITH the control; --fs-xs is right for a footnote under a stat
-   and wrong for that. The colour is already --text-muted (components.css:601) and stays
-   there -- a --text-main dimmed to look secondary is what this whole sheet refuses. */
-.settings__fields .field__help {
-  font-size: var(--fs-xs);
-  color: var(--text-dim);
-  line-height: 1.35;
-  margin-top: 2px;
 }
 
 /*
@@ -1047,6 +1014,71 @@
   border-width: 2px;
 }
 
+.settings__text {
+  width: 100%;
+  min-height: var(--tap);
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text-main);
+  font-size: var(--fs-sm);
+}
+
+.settings__ai-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.settings__ai-providers {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.settings__ai-prov-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+}
+
+.settings__ai-prov-meta {
+  display: grid;
+  gap: 2px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings__ai-prov-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.settings__ai-prov-form {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+}
+
+.settings__ai-prov-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--sp-2);
+}
+
 /* 20px, and deliberately not var(--tap): the visible box and its hit box stay the same
    size, and the target the pointer is given is the label above it or the volume row around
    it. flex: none because in that row it is the one item that must not be squeezed by a long
@@ -1095,7 +1127,7 @@
    child combinator leaves the retry row alone, since that one is nested in .settings__vols
    where the gap is already tight. */
 .settings__fields > .settings__actions {
-  margin-top: calc(var(--sp-3) * -1);
+  margin-top: 0;
 }
 
 /* How close the list is to the 64 cap, and the three things the volume group says instead
@@ -1156,6 +1188,7 @@
    a quantity, which is why settings.js:507-516 keeps it out of fmtInt. --text-dim is the
    floor of the palette at 5.33:1 -- quiet, still readable, and not an opacity. */
 .settings__version {
+  grid-column: 1 / -1;
   color: var(--text-dim);
   font-size: var(--fs-xs);
 }
@@ -1228,11 +1261,11 @@
 .dx__vol {
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   min-height: var(--tap);
-  padding: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--panel-border);
-  border-radius: var(--r-md);
+  border-radius: var(--r-sm);
   background: var(--surface-1);
   text-align: start;
   transition: background var(--dur-fast) var(--ease),
@@ -1251,7 +1284,7 @@
 .dx__vol:disabled:active { transform: none; }
 
 /* Every icon must state its own box or fall back to 300x150 (see .hist__error-ico). */
-.dx__vol-ico { width: var(--fs-xl); height: var(--fs-xl); color: var(--text-muted); }
+.dx__vol-ico { width: var(--fs-lg); height: var(--fs-lg); color: var(--text-muted); }
 .dx__vol-body { display: grid; gap: var(--sp-1); min-width: 0; }
 /* A volume label is free text off a disk, so it wraps rather than ellipsising: the
    distinguishing half of "DATA (E:)" is at the end. */
@@ -1448,7 +1481,7 @@
    business. Bottom-aligned, because a header that wrapped to two lines still belongs on
    the line the figures start on. */
 .dx__th {
-  padding: var(--sp-2) var(--sp-3);
+  padding: 6px var(--sp-3);
   border-bottom: 1px solid var(--panel-border);
   color: var(--text-muted);
   font-size: var(--fs-xs);
@@ -1489,7 +1522,7 @@
 /* Top, not middle: a name that wrapped to three lines must not drag the figures in its
    row off the line their column reads on. */
 .dx__td {
-  padding: var(--sp-2) var(--sp-3);
+  padding: 6px var(--sp-3);
   border-bottom: 1px solid var(--hairline);
   font-size: var(--fs-sm);
   vertical-align: top;
@@ -1690,13 +1723,10 @@
    nothing here scrolls inside a card and the reading order is the order of the page. */
 .vss {
   display: grid;
-  gap: var(--sp-6);
+  gap: var(--sp-4);
   align-content: start;
 }
-.vss__body { display: grid; gap: var(--sp-6); }
-/* Why the screen exists, in a sentence: BUG-09 in prose. A paragraph, not a label, so it
-   wraps at the card's own measure. */
-.vss__lede { color: var(--text-muted); overflow-wrap: anywhere; }
+.vss__body { display: grid; gap: var(--sp-4); }
 
 /* Used, allocated, maximum. Three tracks at 8rem like .ov__stats, so a narrow window drops
    them to two and then one rather than squeezing a byte figure into four characters. */
@@ -1706,30 +1736,15 @@
   gap: var(--sp-3);
 }
 
-/* The footnotes under those figures: vssadmin's own "approximate", what 10 % works out to
-   in bytes, and how many copies are on this volume. Facts that qualify the numbers above,
-   in the same quiet voice as .dx__note. */
-.vss__notes { display: grid; gap: var(--sp-1); margin-top: var(--sp-3); }
-.vss__note { color: var(--text-muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-
-
-/*
- * The two directions, and the separation is the whole point (docs/02-SPEC.md 5). Raising
- * the ceiling is the repair; deleting copies is the damage. Four buttons in one row would
- * read as four settings of equal weight, so each direction gets a titled block of its own
- * and they stack -- a column, never side by side, because side by side is a row again.
- */
-.vss__acts { display: grid; gap: var(--sp-4); margin-top: var(--sp-5); }
+.vss__acts { display: grid; gap: var(--sp-3); margin-top: var(--sp-2); }
 .vss__group {
   display: grid;
   gap: var(--sp-2);
-  padding: var(--sp-4);
+  padding: var(--sp-3);
   background: var(--surface-1);
   border: 1px solid var(--hairline);
   border-radius: var(--r-md);
 }
-/* The danger block is fenced the way a dangerous row is: a rail down the left edge plus the
-   icon in its title, so the difference survives greyscale (docs/02-SPEC.md 7.3). */
 .vss__group--danger {
   border-color: var(--danger);
   border-left-width: 4px;
@@ -1738,14 +1753,11 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  font-size: var(--fs-md);
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
-.vss__groupico { width: var(--fs-lg); height: var(--fs-lg); color: var(--text-muted); }
+.vss__groupico { width: var(--fs-md); height: var(--fs-md); color: var(--text-muted); }
 .vss__group--danger .vss__groupico { color: var(--danger-text); }
-.vss__groupsub { color: var(--text-muted); font-size: var(--fs-sm); }
-/* Wrapping, because "Set to 10 %" and "Remove the cap" are two words longer in Vietnamese
-   and a button that clips its own label is not a label. */
 .vss__buttons { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-1); }
 
 /*
@@ -1772,7 +1784,7 @@
    the History table there is no figure column to right-align and every header reads from
    the same edge as its cells. */
 .vss__th {
-  padding: var(--sp-2) var(--sp-3);
+  padding: 6px var(--sp-3);
   border-bottom: 1px solid var(--panel-border);
   color: var(--text-muted);
   font-size: var(--fs-xs);
@@ -1781,7 +1793,7 @@
   vertical-align: bottom;
 }
 .vss__td {
-  padding: var(--sp-2) var(--sp-3);
+  padding: 6px var(--sp-3);
   border-bottom: 1px solid var(--hairline);
   font-size: var(--fs-sm);
   vertical-align: top;
@@ -1818,7 +1830,7 @@
 .ps__table { width: 100%; min-width: 48rem; border-collapse: collapse; }
 .ps__caption { padding-bottom: var(--sp-2); color: var(--text-muted); font-size: var(--fs-sm); font-weight: 600; text-align: start; }
 
-.ps__th { padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--panel-border); color: var(--text-muted); font-size: var(--fs-xs); font-weight: 600; text-align: start; vertical-align: bottom; white-space: nowrap; }
+.ps__th { padding: 6px var(--sp-3); border-bottom: 1px solid var(--panel-border); color: var(--text-muted); font-size: var(--fs-xs); font-weight: 600; text-align: start; vertical-align: bottom; white-space: nowrap; }
 .ps__th--num { text-align: right; }
 .ps__th--check { width: var(--sp-8); padding: var(--sp-2); text-align: center; }
 .ps__th--sorted { color: var(--text-main); }
@@ -1839,7 +1851,7 @@
 .ps__count { color: var(--text-muted); font-size: var(--fs-sm); }
 
 .ps__tr:hover { background: var(--surface-1); }
-.ps__td { padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--hairline); font-size: var(--fs-sm); vertical-align: top; }
+.ps__td { padding: 6px var(--sp-3); border-bottom: 1px solid var(--hairline); font-size: var(--fs-sm); vertical-align: top; }
 .ps__td.num { text-align: right; white-space: nowrap; }
 .ps__td--name { width: 100%; }
 .ps__td--act { text-align: right; white-space: nowrap; }
@@ -1936,28 +1948,32 @@
 
 .sched {
   display: grid;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
   min-width: 0;
 }
 
 .sched__body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+  align-items: start;
+  min-width: 0;
+}
+
+.sched__col {
   display: grid;
   gap: var(--sp-4);
   min-width: 0;
 }
 
 .sched__card {
-  max-width: calc(var(--content-max) * 2 / 3);
-  transition: transform var(--dur) var(--spring), box-shadow var(--dur) var(--spring), border-color var(--dur) var(--ease);
-}
-.sched__card:hover {
-  transform: translateY(-3px) rotate(-0.5deg);
-  box-shadow: var(--shadow-hover);
+  max-width: none;
+  transition: box-shadow var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 
 .sched__fields {
   display: grid;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
   min-width: 0;
 }
 
@@ -2117,4 +2133,242 @@
 .sched__status-warn {
   color: var(--warning);
 }
+
+/* --- AI Agent Brain & Artifact Analyzer (Explorer tab) ---------------------- */
+.dx__agent-search {
+  min-width: 14rem;
+  min-height: calc(var(--tap) - var(--sp-2));
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--r-sm);
+  background: var(--surface-card);
+  color: var(--text-main);
+  font-size: var(--fs-sm);
+}
+.dx__agent-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--text-main);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.dx__agent-check-label.is-disabled {
+  color: var(--text-dim);
+  cursor: not-allowed;
+}
+.dx__agent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.dx__agent-comp {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 9rem;
+}
+.dx__agent-bar {
+  width: 100%;
+  height: 0.45rem;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+}
+.dx__agent-bar-fill {
+  height: 100%;
+  background: var(--success);
+  border-radius: var(--r-pill);
+}
+.dx__agent-comp-text {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.dx__agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+}
+.dx__agent-sel-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.dx__agent-ai-lbl {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.dx__agent-sel-btns .dx__sub-select {
+  max-width: 14rem;
+}
+.dx__agent-ai-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--panel-border);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text-main);
+  font-size: var(--fs-xs);
+}
+.dx__agent-ai-note {
+  margin-top: var(--sp-1);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+}
+.dx__agent-ai-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
+}
+.dx__agent-ai-guard {
+  margin-top: var(--sp-1);
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.dx__agent-verdicts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.dx__agent-row-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.dx__culp-section {
+  display: grid;
+  gap: var(--sp-2);
+}
+.dx__culp-head {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-main);
+}
+.dx__culp-hint {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+}
+
+/* --- Anti-0MB Disk Guard (Schedule & Overview) ------------------------------ */
+.sched__guard-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.sched__guard-vols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+}
+.sched__guard-vol {
+  display: grid;
+  gap: var(--sp-1);
+  padding: var(--sp-3);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+}
+.sched__guard-vol-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.sched__guard-vol-meta {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.sched__guard-result {
+  display: grid;
+  gap: var(--sp-1);
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--panel-border);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+}
+.sched__guard-history {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--hairline);
+}
+.sched__guard-hist-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-xs);
+}
+.sched__guard-hist-time {
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.sched__guard-hist-note {
+  color: var(--text-main);
+  font-size: var(--fs-sm);
+}
+
+.ov__guard-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--warning);
+  border-left-width: 4px;
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+}
+.ov__guard-alert--critical {
+  border-color: var(--danger);
+}
+.ov__guard-text {
+  flex: 1 1 18rem;
+  margin: 0;
+  color: var(--text-main);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.ov__guard-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+@media (max-width: 980px) {
+  .settings__body,
+  .sched__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 

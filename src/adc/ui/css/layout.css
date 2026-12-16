@@ -44,8 +44,8 @@
 .sidebar {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
-  padding: var(--sp-4) var(--sp-3);
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-2);
   background: var(--surface-1);
   border-right: 1px solid var(--panel-border);
   overflow-y: auto;
@@ -54,26 +54,26 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   min-height: var(--tap);
-  padding: var(--sp-2) var(--sp-2);
-  border-radius: var(--r-md);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-sm);
 }
 
 .brand__avatar {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  border-radius: var(--r-md);
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: var(--r-sm);
   background: var(--primary-light);
   flex-shrink: 0;
 }
 
 .brand__mark {
-  width: 1.25rem;
-  height: 1.25rem;
+  width: 1.0625rem;
+  height: 1.0625rem;
   color: var(--primary);
 }
 
@@ -139,30 +139,28 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   width: 100%;
   min-height: var(--tap);
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--r-md);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-sm);
   color: var(--text-muted);
-  font-size: var(--fs-md);
+  font-size: var(--fs-sm);
   text-align: left;
   transition: background-color var(--dur-fast) var(--ease),
-              color var(--dur-fast) var(--ease),
-              transform var(--dur-fast) var(--spring);
+              color var(--dur-fast) var(--ease);
 }
 
 /* No colour of its own: the icon rides the row's currentColor, so one hover rule
    moves the label and the glyph together. */
 .nav__icon {
-  width: var(--sp-5);
-  height: var(--sp-5);
+  width: var(--sp-4);
+  height: var(--sp-4);
 }
 
 .nav__item:hover {
   background: var(--surface-2);
   color: var(--text-main);
-  transform: translateX(3px);
 }
 
 /* Hover recolours, press moves. SPEC 7.4 wants the two distinguishable by more than
@@ -185,8 +183,8 @@
 .nav__item.is-active::before {
   content: "";
   position: absolute;
-  top: 8px;
-  bottom: 8px;
+  top: 6px;
+  bottom: 6px;
   left: 0;
   width: 3px;
   border-radius: var(--r-pill);
@@ -210,66 +208,12 @@
 
 /* --- sidebar foot ------------------------------------------------------------- */
 
-.sidebar__promo {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-4);
-  border-radius: var(--r-lg);
-  background: var(--primary-gradient);
-  color: #ffffff;
-  box-shadow: 0 8px 20px -2px rgba(99, 102, 241, 0.3);
-}
-
-.promo__badge {
-  display: inline-flex;
-  align-self: flex-start;
-  padding: 2px 8px;
-  border-radius: var(--r-pill);
-  background: rgba(255, 255, 255, 0.2);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: #ffffff;
-}
-
-.promo__title {
-  font-size: var(--fs-sm);
-  font-weight: 700;
-  color: #ffffff;
-  line-height: 1.3;
-}
-
-.promo__desc {
-  font-size: var(--fs-xs);
-  color: #f1f5f9;
-  line-height: 1.4;
-}
-
-.promo__btn {
-  margin-top: var(--sp-1);
-  background: #ffffff;
-  color: var(--primary);
-  border: none;
-  font-weight: 600;
-  border-radius: var(--r-pill);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
-  transition: transform var(--dur-fast) var(--spring), box-shadow var(--dur-fast) var(--spring);
-}
-.promo__btn:hover {
-  background: #f8fafc;
-  color: var(--primary-deep);
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
-}
-
 /* margin-top:auto is the whole reason this element exists: it holds the admin banner
    and the language toggle at the bottom of the rail however many nav items there are. */
 .sidebar__foot {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   margin-top: auto;
   padding-top: var(--sp-3);
   border-top: 1px solid var(--hairline);
@@ -332,8 +276,6 @@
   height: 100%;
   overflow-y: auto;
   background-color: var(--bg-color);
-  background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px);
-  background-size: 24px 24px;
 }
 
 /* Sticky: the view scrolls under it, and the separator at its bottom edge is the line
@@ -346,9 +288,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-4);
-  min-height: calc(var(--tap) * 1.25);
-  padding: var(--sp-2) var(--sp-6);
+  gap: var(--sp-3);
+  min-height: 2.75rem;
+  padding: var(--sp-2) var(--sp-5);
   background: var(--panel-bg);
   border-bottom: 1px solid var(--panel-border);
 }
@@ -359,9 +301,10 @@
 }
 
 .topbar__title {
-  font-size: var(--fs-xl);
-  font-weight: 700;
-  line-height: 1.25;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
 }
 
 .topbar__sub {
@@ -439,8 +382,8 @@
   width: 100%;
   max-width: var(--content-max);
   margin-inline: auto;
-  padding: var(--sp-6) var(--sp-6) var(--sp-10);
-  animation: viewFadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  padding: var(--sp-4) var(--sp-5) var(--sp-6);
+  animation: viewFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* --- loader ------------------------------------------------------------------- */

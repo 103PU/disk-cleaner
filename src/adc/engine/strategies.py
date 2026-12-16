@@ -27,6 +27,7 @@ Two invariants hold for every strategy that deletes:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import sqlite3
@@ -36,6 +37,8 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, ClassVar, Literal, Protocol
 
 from . import platform_win as win
@@ -510,7 +513,15 @@ class RecycleDelete:
             )
             if fast:
                 children, _ = _guarded(ctx, found.children)
-                refused = self._recycle(ctx, children, found, result, whole_children=True)
+                refused = self._recycle(
+                    ctx,
+                    children,
+                    found,
+                    result,
+                    whole_children=True,
+                    all_files=files,
+                    all_dirs=dirs,
+                )
             else:
                 refused = self._recycle(ctx, files, found, result, whole_children=False)
                 result.dirs_deleted += _prune_empty_dirs([checked for _, checked in dirs])
@@ -536,6 +547,8 @@ class RecycleDelete:
         result: StrategyResult,
         *,
         whole_children: bool,
+        all_files: list[tuple[str, str]] | None = None,
+        all_dirs: list[tuple[str, str]] | None = None,
     ) -> int:
         """Batch through ``SHFileOperationW``; returns how many items it refused."""
         failed: list[str] = []
@@ -553,6 +566,41 @@ class RecycleDelete:
                 if win.recycle_delete([pair[1]]).ok:
                     self._credit([pair], found, result, dir_set,
                                  whole_children=whole_children)
+                elif whole_children and all_files and os.path.normcase(pair[0]) in dir_set:
+                    # A single locked file inside a child folder blocked recycling the
+                    # whole folder: descend and recycle every unlocked file inside it.
+                    prefix = os.path.normcase(pair[1])
+                    if not prefix.endswith(os.sep):
+                        prefix += os.sep
+                    sub_files = [
+                        f_pair for f_pair in all_files
+                        if os.path.normcase(f_pair[1]).startswith(prefix)
+                    ]
+                    if sub_files:
+                        for f_start in range(0, len(sub_files), RECYCLE_BATCH):
+                            _abort_if_cancelled(ctx.cancel, f"recycling {ctx.target_id}")
+                            f_batch = sub_files[f_start:f_start + RECYCLE_BATCH]
+                            if win.recycle_delete([c for _, c in f_batch]).ok:
+                                self._credit(
+                                    f_batch, found, result, dir_set, whole_children=False
+                                )
+                                continue
+                            for f_pair in f_batch:
+                                if win.recycle_delete([f_pair[1]]).ok:
+                                    self._credit(
+                                        [f_pair], found, result, dir_set, whole_children=False
+                                    )
+                                else:
+                                    failed.append(f_pair[1])
+                        if all_dirs:
+                            sub_dirs = [
+                                c for _, c in all_dirs
+                                if os.path.normcase(c).startswith(prefix)
+                                or os.path.normcase(c) == os.path.normcase(pair[1])
+                            ]
+                            result.dirs_deleted += _prune_empty_dirs(sub_dirs)
+                    else:
+                        failed.append(pair[1])
                 else:
                     failed.append(pair[1])
             if shell.aborted:
@@ -597,14 +645,15 @@ class RecycleDelete:
 class AgySessionDelete(RecycleDelete):
     """RecycleDelete specialised for Antigravity (agy) sessions.
 
-    # ponytail: active detection uses presence locks and summaries table; upgrade if agy adds IPC/daemon socket.
+    # ponytail: active detection uses presence locks and summaries table;
+    # upgrade if agy adds an IPC/daemon socket.
     Prevents deleting active sessions (processes holding presence locks or running
     in conversation_summaries.db) and preserves sessions atomically instead of
     shredding individual files inside brain/.
     """
 
     @staticmethod
-    def _get_active_session_ids(base_dir: str) -> set[str]:
+    def _get_active_session_ids(base_dir: str, recent_hours: int = 168) -> set[str]:
         active: set[str] = set()
         presence_dir = os.path.join(base_dir, 'presence')
         if os.path.isdir(presence_dir):
@@ -613,15 +662,15 @@ class AgySessionDelete(RecycleDelete):
                     if entry.name.endswith('.lock'):
                         sid = entry.name[:-5]
                         try:
-                            os.rename(entry.path, entry.path)
+                            Path(entry.path).rename(Path(entry.path))
                         except OSError:
                             active.add(sid)
             except OSError:
                 pass
 
         db_path = os.path.join(base_dir, 'conversation_summaries.db')
-        if os.path.isfile(db_path):
-            try:
+        if Path(db_path).is_file():
+            with contextlib.suppress(sqlite3.Error, OSError, ValueError):
                 uri = f'file:{db_path}?mode=ro'
                 with sqlite3.connect(uri, uri=True, timeout=1.0) as con:
                     rows = con.execute(
@@ -631,41 +680,43 @@ class AgySessionDelete(RecycleDelete):
                     for (r_sid,) in rows:
                         if r_sid:
                             active.add(str(r_sid))
-            except Exception:
-                pass
+
+                    cutoff_dt = (
+                        datetime.now(UTC) - timedelta(hours=recent_hours)
+                    ).strftime("%Y-%m-%d %H:%M:%S")
+                    recent_rows = con.execute(
+                        "SELECT conversation_id FROM conversation_summaries "
+                        "WHERE last_modified_time >= ? OR last_user_input_time >= ?",
+                        (cutoff_dt, cutoff_dt),
+                    ).fetchall()
+                    for (r_sid,) in recent_rows:
+                        if r_sid:
+                            active.add(str(r_sid))
         return active
 
     @staticmethod
     def _dir_latest_mtime(path: str) -> float:
         latest = 0.0
-        try:
-            latest = os.path.getmtime(path)
+        with contextlib.suppress(OSError):
+            latest = Path(path).stat().st_mtime
             for root, _dirs, files in os.walk(path):
                 for f in files:
-                    try:
-                        m = os.path.getmtime(os.path.join(root, f))
+                    with contextlib.suppress(OSError):
+                        m = Path(os.path.join(root, f)).stat().st_mtime
                         if m > latest:
                             latest = m
-                    except OSError:
-                        pass
-        except OSError:
-            pass
         return latest
 
     @staticmethod
     def _dir_stats(path: str) -> tuple[int, int]:
         files = 0
         total_bytes = 0
-        try:
+        with contextlib.suppress(OSError):
             for root, _dirs, fnames in os.walk(path):
                 for f in fnames:
-                    try:
-                        total_bytes += os.path.getsize(os.path.join(root, f))
+                    with contextlib.suppress(OSError):
+                        total_bytes += Path(os.path.join(root, f)).stat().st_size
                         files += 1
-                    except OSError:
-                        pass
-        except OSError:
-            pass
         return files, total_bytes
 
     @staticmethod
@@ -675,23 +726,20 @@ class AgySessionDelete(RecycleDelete):
         presence_dir = os.path.join(base_dir, 'presence')
         for sid in sids:
             lk = os.path.join(presence_dir, f'{sid}.lock')
-            if os.path.isfile(lk):
-                try:
+            if Path(lk).is_file():
+                with contextlib.suppress(OSError):
                     os.remove(lk)
-                except OSError:
-                    pass
 
         db_path = os.path.join(base_dir, 'conversation_summaries.db')
-        if os.path.isfile(db_path):
-            try:
-                with sqlite3.connect(db_path, timeout=2.0) as con:
-                    placeholders = ','.join('?' for _ in sids)
-                    con.execute(
-                        f'DELETE FROM conversation_summaries WHERE conversation_id IN ({placeholders})',
-                        sids,
-                    )
-            except Exception:
-                pass
+        if Path(db_path).is_file():
+            with (
+                contextlib.suppress(sqlite3.Error, OSError),
+                sqlite3.connect(db_path, timeout=2.0) as con,
+            ):
+                con.executemany(
+                    'DELETE FROM conversation_summaries WHERE conversation_id = ?',
+                    [(sid,) for sid in sids],
+                )
 
     def execute(self, ctx: CleanContext) -> StrategyResult:
         result = StrategyResult(dry_run=ctx.dry_run)
@@ -703,7 +751,8 @@ class AgySessionDelete(RecycleDelete):
         base_dir = ''
         for p in ctx.paths:
             candidate = os.path.dirname(os.path.normpath(p))
-            if os.path.basename(os.path.normpath(p)).lower() in ('brain', 'conversations', 'log', 'crashes'):
+            leaf_dir = os.path.basename(os.path.normpath(p)).lower()
+            if leaf_dir in ('brain', 'conversations', 'log', 'crashes'):
                 base_dir = candidate
                 break
 
@@ -815,20 +864,16 @@ class AgySessionDelete(RecycleDelete):
 
                 if ctx.dry_run:
                     for _, file_path in guarded_files:
-                        try:
-                            result.bytes_deleted += os.path.getsize(file_path)
-                        except OSError:
-                            pass
+                        with contextlib.suppress(OSError):
+                            result.bytes_deleted += Path(file_path).stat().st_size
                         result.files_deleted += 1
                     continue
 
                 for _orig_file, checked_file in guarded_files:
                     _abort_if_cancelled(ctx.cancel, f'recycling {ctx.target_id}')
                     f_size = 0
-                    try:
-                        f_size = os.path.getsize(checked_file)
-                    except OSError:
-                        pass
+                    with contextlib.suppress(OSError):
+                        f_size = Path(checked_file).stat().st_size
                     shell = win.recycle_delete([checked_file])
                     if shell.ok:
                         result.files_deleted += 1

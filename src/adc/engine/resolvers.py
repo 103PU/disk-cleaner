@@ -329,11 +329,13 @@ class ToolQuery:
     argv: tuple[str, ...]
     timeout_s: float = TOOL_TIMEOUT_S
     ttl_s: float = TOOL_TTL_S
+    subpath: str = ""
     kind: ClassVar[str] = "tool"
 
     @property
     def source(self) -> str:
-        return "tool:" + " ".join(self.argv)
+        base = "tool:" + " ".join(self.argv)
+        return f"{base}/{self.subpath}" if self.subpath else base
 
     def _first_path(self, raw: str) -> str | None:
         """First line usable as an absolute path, or ``None`` for garbage."""
@@ -347,6 +349,14 @@ class ToolQuery:
                 return os.path.normpath(candidate)
         return None
 
+    def _finalize(self, base_path: str, *, cached: bool) -> Resolution:
+        if not self.subpath:
+            return Resolution.found([base_path], self.source, cached=cached)
+        target_path = os.path.normpath(os.path.join(base_path, self.subpath))
+        if not os.path.exists(target_path):
+            return Resolution.unavailable(f"not present: {target_path}", self.source)
+        return Resolution.found([target_path], self.source, cached=cached)
+
     def resolve(self) -> Resolution:
         # which() gives the full name including the .CMD/.EXE extension, which is
         # what makes an argv list executable without a shell on Windows.
@@ -357,7 +367,7 @@ class ToolQuery:
         key = " ".join(self.argv)
         cached = tool_cache().get(key, self.ttl_s)
         if cached is not None and os.path.exists(cached):
-            return Resolution.found([cached], self.source, cached=True)
+            return self._finalize(cached, cached=True)
 
         try:
             completed = subprocess.run(
@@ -383,7 +393,7 @@ class ToolQuery:
             return Resolution.unavailable(f"{key} named a missing path: {path}", self.source)
 
         tool_cache().put(key, path)
-        return Resolution.found([path], self.source)
+        return self._finalize(path, cached=False)
 
 @dataclass(frozen=True)
 class ToolPresence:

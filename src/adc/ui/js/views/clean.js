@@ -216,8 +216,6 @@
     if (row.standalone) {
       meta.push(ui.tag({ i18n: 'tag.standalone', icon: 'icon-info' }));
     }
-    var est = i18n.pick(row.est_note);
-    if (est) { meta.push(ui.tag({ text: est })); }
     var reveal = ui.btn({
       icon: 'icon-folder', label: 'clean.reveal', variant: 'ghost', size: 'sm',
       class: 'clean__reveal',
@@ -243,16 +241,12 @@
     var node = ui.targetRow({
       id: row.id,
       name: i18n.pick(row.name),
-      desc: i18n.pick(row.desc),
       risk: row.risk,
       /* A gated row is never shown ticked. A checked box the run will ignore is exactly
          the lie this component exists to prevent. */
       checked: entry.enabled && state.sel[row.id] === true,
       disabled: !entry.enabled,
       reason: entry.enabled ? null : i18n.t('reason.needs_admin'),
-      /* rebuild_cost is what makes "rebuildable" mean something: the cache does come
-         back, and this says what getting it back costs. */
-      note: i18n.pick(row.rebuild_cost) || null,
       meta: meta,
       right: right,
       on: {
@@ -500,6 +494,7 @@
       i18n: name ? 'clean.preset.' + name : 'clean.preset.none',
       icon: name ? 'icon-shield' : 'icon-close',
       variant: 'ghost',
+      size: 'sm',
       class: 'clean__preset',
       on: { click: function () { applyPreset(name); } }
     });
@@ -976,8 +971,7 @@
     if (state.report && typeof state.report.free_delta_total === 'number') {
       stats.push(ui.stat({
         i18n: 'history.free_delta',
-        value: i18n.fmtBytes(state.report.free_delta_total, { signed: true }),
-        hint: i18n.t('history.free_delta.hint')
+        value: i18n.fmtBytes(state.report.free_delta_total, { signed: true })
       }));
     }
 

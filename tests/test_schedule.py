@@ -241,3 +241,131 @@ def test_windows_com_task_registration_and_deletion(
     finally:
         # Clean up test task
         client.delete_task(name=test_task_name)
+
+
+def test_missing_pythonnet_clr_graceful_degradation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing pythonnet/clr must degrade cleanly without crashing schedule or toast APIs."""
+    import builtins
+
+    monkeypatch.setenv("ADC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "clr":
+            raise ModuleNotFoundError("No module named 'clr'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.setattr(schedule, "_client", None)
+
+    client = schedule.TaskSchedulerClient()
+    with pytest.raises(RuntimeError, match="pythonnet/clr"):
+        client.connect()
+
+    # get_schedule_status reports error cleanly rather than crashing
+    st = schedule.get_schedule_status()
+    assert st.installed is False
+    assert st.error is not None and "pythonnet/clr" in st.error
+
+    # run_schedule_now degrades into in-process run_headless
+    headless_calls: list[str] = []
+    monkeypatch.setattr(
+        schedule, "run_headless", lambda **kw: (headless_calls.append(kw["preset"]), 0)[1]
+    )
+    assert schedule.run_schedule_now() is True
+    assert headless_calls == ["safe"]
+
+    # show_toast swallows missing clr gracefully
+    schedule.show_toast("Disk CleanUp", "Test")
+
+
+def test_guard_non_admin_hkcu_run_fallback_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When Task Scheduler COM raises Access Denied, Disk Guard falls back to HKCU Run."""
+    monkeypatch.setenv("ADC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    fake_reg: dict[str, str] = {}
+
+    def fake_get(name: str = schedule.GUARD_TASK_NAME, *, subkey: str = schedule.HKCU_RUN_SUBKEY):
+        return fake_reg.get(name)
+
+    def fake_set(name: str = schedule.GUARD_TASK_NAME, *, subkey: str = schedule.HKCU_RUN_SUBKEY):
+        cmd = schedule._build_guard_daemon_command()
+        fake_reg[name] = cmd
+        return cmd
+
+    def fake_del(name: str = schedule.GUARD_TASK_NAME, *, subkey: str = schedule.HKCU_RUN_SUBKEY):
+        return fake_reg.pop(name, None) is not None
+
+    monkeypatch.setattr(schedule, "_get_hkcu_guard_run", fake_get)
+    monkeypatch.setattr(schedule, "_set_hkcu_guard_run", fake_set)
+    monkeypatch.setattr(schedule, "_delete_hkcu_guard_run", fake_del)
+
+    denied_client = MagicMock()
+    denied_client.register_guard_task.side_effect = PermissionError("Access is denied (0x80070005)")
+    denied_client.get_task.return_value = None
+    denied_client.delete_task.side_effect = PermissionError("Access is denied (0x80070005)")
+    monkeypatch.setattr(schedule, "get_client", lambda: denied_client)
+
+    # 1. Enable -> COM denied -> automatic HKCU Run fallback succeeds with error=None!
+    ok, err = schedule.sync_guard_task(enabled=True, interval_min=15)
+    assert ok is True
+    assert err is None
+    assert schedule.GUARD_TASK_NAME in fake_reg
+    assert "--guard-daemon" in fake_reg[schedule.GUARD_TASK_NAME]
+    assert "--data-dir" in fake_reg[schedule.GUARD_TASK_NAME]
+
+    st = schedule.get_guard_task_status()
+    assert st["installed"] is True
+    assert st["backend"] == "hkcu_run"
+    assert st["state"] == "ready"
+    assert st["error"] is None
+    assert "--guard-daemon" in str(st["command"])
+
+    # 2. Disable -> cleanly removes HKCU Run and suppresses COM Access Denied!
+    ok2, err2 = schedule.sync_guard_task(enabled=False)
+    assert ok2 is False
+    assert err2 is None
+    assert schedule.GUARD_TASK_NAME not in fake_reg
+
+    st2 = schedule.get_guard_task_status()
+    assert st2["installed"] is False
+    assert st2["backend"] == "none"
+    assert st2["error"] is None
+
+    # 3. If COM later succeeds, stale HKCU Run entry is cleaned up automatically
+    fake_reg[schedule.GUARD_TASK_NAME] = "stale-cmd"
+    ok_client = MagicMock()
+    monkeypatch.setattr(schedule, "get_client", lambda: ok_client)
+    ok3, err3 = schedule.sync_guard_task(enabled=True, interval_min=10)
+    assert ok3 is True
+    assert err3 is None
+    assert schedule.GUARD_TASK_NAME not in fake_reg
+
+
+@pytest.mark.windows_only
+def test_windows_non_admin_live_hkcu_run_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real Windows live test: non-Admin HKCU Run persistence writes, reads, and deletes cleanly."""
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+
+    probe_name = "DiskCleanUp_PytestGuardRunProbe"
+    monkeypatch.setenv("ADC_DATA_DIR", str(tmp_path))
+    try:
+        written = schedule._set_hkcu_guard_run(name=probe_name)
+        assert "--guard-daemon" in written
+        assert str(tmp_path) in written
+        observed = schedule._get_hkcu_guard_run(name=probe_name)
+        assert observed == written
+        assert schedule._delete_hkcu_guard_run(name=probe_name) is True
+        assert schedule._get_hkcu_guard_run(name=probe_name) is None
+    finally:
+        schedule._delete_hkcu_guard_run(name=probe_name)

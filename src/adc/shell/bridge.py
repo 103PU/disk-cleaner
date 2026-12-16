@@ -30,14 +30,20 @@ from __future__ import annotations
 import contextlib
 import functools
 import os
+import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final, ParamSpec
 
 from adc.engine import (
+    agent_analyzer,
+    ai_advisor,
     audit,
+    automation,
+    culprits,
     duplicates,
     explorer,
     large_files,
@@ -440,6 +446,30 @@ class Bridge:
         self._sweeps: dict[str, sweeper.SweepRun] = {}
         self._sweep_plans: dict[str, sweeper.SweepPlan] = {}
         self._extra_node_paths: dict[str, str] = {}
+        self._agent_artifacts: dict[str, agent_analyzer.AgentArtifact] = {}
+        self._agent_verdicts: dict[str, ai_advisor.AiVerdict] = {}
+        self._agent_store = agent_analyzer.AgentPlanStore()
+        self._ai_advise_cancel: threading.Event | None = None
+        self._guard_watchdog = automation.DiskGuardWatchdog(
+            is_busy=self._is_foreground_busy,
+        )
+
+    def _is_foreground_busy(self) -> bool:
+        active = self._runner.active()
+        return active is not None and active.state is JobState.RUNNING
+
+    def _start_guard(self) -> None:
+        """Start the in-app anti-0MB watchdog if enabled in disk_guard.json."""
+        if automation.load_guard_config().enabled:
+            self._guard_watchdog.start()
+
+    def _stop_guard(self) -> None:
+        """Stop the in-app anti-0MB watchdog and any in-flight AI advisor cleanly."""
+        with self._lock:
+            ev = self._ai_advise_cancel
+        if ev is not None:
+            ev.set()
+        self._guard_watchdog.stop()
 
     # -- internals ---------------------------------------------------------
     @property
@@ -1517,7 +1547,11 @@ class Bridge:
             return {"launched": False, "already_admin": True}
         frozen = bool(getattr(sys, "frozen", False))
         exe = sys.executable
-        params = "--relaunched" if frozen else "-m adc --relaunched"
+        args = ["--relaunched"] if frozen else ["-m", "adc", "--relaunched"]
+        data_dir_env = os.environ.get("ADC_DATA_DIR", "").strip()
+        if data_dir_env:
+            args.extend(["--data-dir", os.path.abspath(data_dir_env)])
+        params = subprocess.list2cmdline(args)
         cwd = None if frozen else str(Path.cwd())
         launched = win.relaunch_as_admin(exe, params, cwd)
         _log.info("bridge admin_relaunch: launched=%s frozen=%s", launched, frozen)
@@ -1718,4 +1752,336 @@ class Bridge:
             return {"launched": ok}
         except updater.UpdateError as exc:
             raise BridgeError(exc.code, exc.vi, exc.en) from exc
+
+    # -- AI Agent Brain & Artifact Analyzer --------------------------------
+
+    @guarded
+    def agent_analyze(
+        self,
+        scope: object = None,
+        min_size_kb: object = 64,
+    ) -> dict[str, Any]:
+        """Search and analyze AI agent brain/session/bloat artifacts."""
+        if not isinstance(scope, str) or not scope.strip():
+            raise BridgeError(
+                "bad_input",
+                "Cần chọn phạm vi phân tích AI & Brain ('agents' hoặc 'all').",
+                "Analysis scope is required ('agents' or 'all').",
+            )
+        raw_scope = scope.strip()
+        lowered = raw_scope.lower()
+        vol_filter: list[str] | None = None
+        resolved_scope = lowered
+
+        if lowered in ("agents", "all"):
+            resolved_scope = lowered
+        elif len(raw_scope.rstrip(":\\/")) == 1 and raw_scope[0].isalpha():
+            vol_filter = [raw_scope[0].upper()]
+            resolved_scope = "all"
+        else:
+            resolved_scope = _as_root(raw_scope)
+            if resolved_scope != "ALL" and not os.path.isdir(resolved_scope):
+                raise BridgeError(
+                    "not_present",
+                    "Thư mục phân tích không tồn tại.",
+                    "The requested folder does not exist.",
+                )
+            if resolved_scope == "ALL":
+                resolved_scope = "all"
+
+        kb = (
+            int(min_size_kb)
+            if isinstance(min_size_kb, int | float) and not isinstance(min_size_kb, bool)
+            and min_size_kb >= 0
+            else 64
+        )
+        with self._lock:
+            early_cancel = self._ai_advise_cancel
+        if early_cancel is not None:
+            early_cancel.set()
+        res = agent_analyzer.analyze_agent_artifacts(
+            scope=resolved_scope,
+            min_size_bytes=kb * 1024,
+            volume_filter=vol_filter,
+            settings=settings_mod.load(),
+        )
+        with self._lock:
+            old_cancel = self._ai_advise_cancel
+            for old_nid in self._agent_artifacts:
+                self._extra_node_paths.pop(old_nid, None)
+            self._agent_artifacts.clear()
+            self._agent_verdicts.clear()
+            for item in res.items:
+                self._agent_artifacts[item.node_id] = item
+                self._extra_node_paths[item.node_id] = item.path
+        if old_cancel is not None:
+            old_cancel.set()
+        return res.as_dict()
+
+    @guarded
+    def agent_clean_plan(
+        self,
+        node_ids: object = None,
+        delete_mode: object = "auto",
+    ) -> dict[str, Any]:
+        """Dry-run selected AI agent artifacts and mint a single-use TTL token."""
+        wanted = [
+            _as_node_id(one)
+            for one in _as_ids(node_ids, what="selection", limit=MAX_SELECTION)
+        ]
+        if not wanted:
+            raise BridgeError(
+                "empty_selection",
+                "Chưa chọn mục AI & Brain nào để dọn.",
+                "Nothing selected to clean.",
+            )
+        mode = (
+            delete_mode.strip().lower()
+            if isinstance(delete_mode, str)
+            and delete_mode.strip().lower() in ("auto", "auto_ai", "recycle", "hard")
+            else "auto"
+        )
+        with self._lock:
+            snapshot = dict(self._agent_artifacts)
+            verdicts_snap = dict(self._agent_verdicts)
+        preview = agent_analyzer.plan_agent_clean(
+            snapshot,
+            wanted,
+            delete_mode=mode,
+            settings=settings_mod.load(),
+            store=self._agent_store,
+            ai_verdicts=verdicts_snap,
+        )
+        _log.info(
+            "bridge agent_clean_plan: token=%s runnable=%d est=%d",
+            preview.token[:8],
+            len(preview.runnable),
+            preview.est_total,
+        )
+        return preview.as_dict()
+
+    @guarded
+    def agent_clean_execute(self, plan_token: object = None) -> dict[str, Any]:
+        """Redeem a single-use agent cleanup token, delete verified artifacts, and write report."""
+        if not isinstance(plan_token, str) or not plan_token:
+            raise UnknownPlanError("no agent clean plan token")
+        started_at = time.time()
+        free_before = report.snapshot_volumes()
+        outcome = agent_analyzer.execute_agent_clean(plan_token, store=self._agent_store)
+        finished_at = time.time()
+        free_after = report.snapshot_volumes()
+        outcome.report_job_id = report.write_agent_clean_report(
+            per_item=outcome.per_item,
+            reclaimed_bytes=outcome.reclaimed_bytes,
+            deleted_items=outcome.deleted_items,
+            failed_items=outcome.failed_items,
+            errors=outcome.errors,
+            started_at=started_at,
+            finished_at=finished_at,
+            free_before=free_before,
+            free_after=free_after,
+        )
+        return outcome.as_dict()
+
+    @guarded
+    def agent_advisor_status(self, refresh: object = False) -> dict[str, Any]:
+        """Return AI Brain Advisor configuration and dynamically detected installed Agents."""
+        cfg = ai_advisor.load_advisor_config()
+        backends = ai_advisor.discover_backends(
+            cfg, probe_network=True, refresh=(refresh is True)
+        )
+        selected = ai_advisor.resolve_selected_backend(cfg, backends)
+        return {
+            "config": cfg.as_dict(),
+            "selected_backend": selected,
+            "backends": [b.as_dict() for b in backends],
+        }
+
+    @guarded
+    def agent_advisor_config_set(self, raw_config: object = None) -> dict[str, Any]:
+        """Validate and persist AI Brain Advisor backend/model/endpoint/custom CLI settings."""
+        if not isinstance(raw_config, dict):
+            raise BridgeError(
+                "bad_input",
+                "Dữ liệu cấu hình AI Advisor không hợp lệ.",
+                "Invalid AI Advisor configuration payload.",
+            )
+        cfg = ai_advisor.update_advisor_config(raw_config)
+        backends = ai_advisor.discover_backends(cfg, probe_network=True, refresh=True)
+        selected = ai_advisor.resolve_selected_backend(cfg, backends)
+        return {
+            "config": cfg.as_dict(),
+            "selected_backend": selected,
+            "backends": [b.as_dict() for b in backends],
+        }
+
+    @guarded
+    def agent_advise(
+        self,
+        node_ids: object = None,
+        backend: object = None,
+        model: object = None,
+        endpoint: object = None,
+    ) -> dict[str, Any]:
+        """Run strictly the user-selected installed AI Agent on opaque AI & Brain handles."""
+        wanted = [
+            _as_node_id(one)
+            for one in _as_ids(node_ids, what="selection", limit=ai_advisor.MAX_MAX_BATCH)
+        ]
+        if not wanted:
+            raise BridgeError(
+                "empty_selection",
+                "Chưa chọn mục AI & Brain nào để Agent phân tích.",
+                "No AI & Brain items selected for agent inspection.",
+            )
+        with self._lock:
+            selected = [
+                self._agent_artifacts[nid]
+                for nid in wanted
+                if nid in self._agent_artifacts
+            ]
+        if not selected:
+            raise BridgeError(
+                "unknown_node",
+                "Dữ liệu AI & Brain đã hết hạn. Hãy quét lại trước khi phân tích AI.",
+                "AI & Brain scan items are stale. Scan again before running agent inspection.",
+            )
+        b_override = backend if isinstance(backend, str) and backend.strip() else None
+        m_override = model if isinstance(model, str) else None
+        e_override = endpoint if isinstance(endpoint, str) else None
+        cancel_ev = threading.Event()
+        with self._lock:
+            prev_cancel = self._ai_advise_cancel
+            self._ai_advise_cancel = cancel_ev
+        if prev_cancel is not None:
+            prev_cancel.set()
+        try:
+            res = ai_advisor.advise_artifacts(
+                selected,
+                backend_override=b_override,
+                model_override=m_override,
+                endpoint_override=e_override,
+                cancel_event=cancel_ev,
+            )
+            if not res.cancelled and res.verdicts:
+                with self._lock:
+                    for nid, verdict in res.verdicts.items():
+                        if nid in self._agent_artifacts:
+                            self._agent_verdicts[nid] = verdict
+            return res.as_dict()
+        except ai_advisor.AdvisorBackendError as exc:
+            if exc.code == "no_agent_installed":
+                raise BridgeError(
+                    "no_agent_installed",
+                    "Chưa phát hiện Agent nào đã cài trên máy. "
+                    "Hãy cài đặt Agent CLI hoặc cấu hình trong Cài đặt.",
+                    "No installed AI Agent was detected on this machine. "
+                    "Install an Agent CLI or configure one in Settings.",
+                ) from exc
+            raise BridgeError(
+                "advisor_failed",
+                f"Agent '{exc.label_vi}' không hoàn tất kiểm tra: {exc.detail}",
+                f"Agent '{exc.label_en}' could not complete inspection: {exc.detail}",
+            ) from exc
+        finally:
+            with self._lock:
+                if self._ai_advise_cancel is cancel_ev:
+                    self._ai_advise_cancel = None
+
+    @guarded
+    def agent_advise_cancel(self) -> dict[str, Any]:
+        """Cancel an in-flight AI Brain Advisor analysis run."""
+        with self._lock:
+            ev = self._ai_advise_cancel
+        if ev is None:
+            return {"cancelled": False, "was_running": False}
+        ev.set()
+        _log.info("bridge agent_advise_cancel: cancel requested")
+        return {"cancelled": True, "was_running": True}
+
+    # -- Anti-0MB Disk Guard Automation ------------------------------------
+
+    @guarded
+    def disk_culprits(
+        self,
+        volume_id: object = None,
+        recent_hours: object = 6,
+    ) -> dict[str, Any]:
+        """Diagnose top space hogs and recently grown large files on one volume."""
+        if not isinstance(volume_id, str) or not volume_id.strip():
+            raise BridgeError(
+                "bad_input",
+                "Cần chọn ổ đĩa để chẩn đoán dung lượng.",
+                "Select a volume to diagnose disk usage.",
+            )
+        letter = _as_volume_id(volume_id)
+        found = next(
+            (vol for vol in volumes_mod.fixed_volumes() if vol.letter.upper() == letter),
+            None,
+        )
+        if found is None:
+            raise BridgeError(
+                "not_present",
+                f"Không có ổ {letter}: trên máy này.",
+                f"There is no {letter}: volume on this machine.",
+            )
+        hours = (
+            float(recent_hours)
+            if isinstance(recent_hours, int | float)
+            and not isinstance(recent_hours, bool)
+            and 0.25 <= float(recent_hours) <= 168.0
+            else 6.0
+        )
+        res = culprits.diagnose_volume_culprits(letter, recent_hours=hours)
+        with self._lock:
+            for hog in res.top_hogs:
+                self._extra_node_paths[hog.node_id] = hog.path
+            for recent in res.recent_growth:
+                self._extra_node_paths[recent.node_id] = recent.path
+        _log.info(
+            "bridge disk_culprits: vol=%s hogs=%d recent=%d elapsed=%.2fs",
+            letter,
+            len(res.top_hogs),
+            len(res.recent_growth),
+            res.elapsed_s,
+        )
+        return res.as_dict()
+
+    @guarded
+    def guard_status(self) -> dict[str, Any]:
+        """Return live Anti-0MB Disk Guard configuration, pressure, and history."""
+        return {"status": automation.get_guard_status(watchdog=self._guard_watchdog)}
+
+    @guarded
+    def guard_config_set(self, raw_config: object = None) -> dict[str, Any]:
+        """Validate, persist, and apply Anti-0MB Disk Guard settings."""
+        if not isinstance(raw_config, dict):
+            raise BridgeError(
+                "bad_input",
+                "Dữ liệu cấu hình Disk Guard không hợp lệ.",
+                "Invalid Disk Guard configuration payload.",
+            )
+        status = automation.update_guard_config(raw_config, watchdog=self._guard_watchdog)
+        return {"status": status}
+
+    @guarded
+    def guard_run_now(self, mode: object = None) -> dict[str, Any]:
+        """Execute a Disk Guard dry-run, threshold check, or immediate SAFE rescue."""
+        if not isinstance(mode, str) or mode.strip().lower() not in ("dry_run", "check", "rescue"):
+            raise BridgeError(
+                "bad_input",
+                "Cần chọn chế độ chạy Disk Guard ('dry_run', 'check' hoặc 'rescue').",
+                "Invalid Disk Guard mode; expected 'dry_run', 'check', or 'rescue'.",
+            )
+        norm = mode.strip().lower()
+        if norm == "dry_run":
+            event = automation.run_guard_check(trigger="dry_run", force=True, dry_run=True)
+        elif norm == "check":
+            event = automation.run_guard_check(trigger="auto", force=False, dry_run=False)
+        else:
+            event = automation.run_guard_check(trigger="manual_rescue", force=True, dry_run=False)
+        return {
+            "event": event.as_dict(),
+            "status": automation.get_guard_status(watchdog=self._guard_watchdog),
+        }
 

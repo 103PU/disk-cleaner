@@ -52,6 +52,7 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -210,10 +211,21 @@ RULES: Final[tuple[Rule, ...]] = (
     Rule(".nuxt", "framework", manifests=_JS),
     Rule(".turbo", "framework", manifests=_JS),
     Rule(".parcel-cache", "framework", manifests=_JS),
+    Rule(".svelte-kit", "framework", manifests=_JS),
+    Rule(".angular", "framework", manifests=_JS),
+    Rule(".vite", "framework", manifests=_JS),
+    # Additional proven dev/language caches & virtual environments.
+    Rule(".gradle", "cache", manifests=_JVM, always_safe=True),
+    Rule(".dart_tool", "cache", manifests=("pubspec.yaml",), always_safe=True),
+    Rule("coverage", "cache", manifests=_JS + _PY, always_safe=True),
+    Rule(".tox", "venv", manifests=(*_PY, "tox.ini")),
+    Rule(".nox", "venv", manifests=(*_PY, "noxfile.py")),
     # Output directories, where the name alone proves nothing at all.
     Rule("dist", "build", manifests=_JS + _PY),
     Rule("out", "build", manifests=_JS + _PY),
     Rule("build", "build", manifests=_JS + _PY + _CMAKE + _JVM),
+    Rule("cmake-build-debug", "build", manifests=_CMAKE),
+    Rule("cmake-build-release", "build", manifests=_CMAKE),
     Rule("target", "build", manifests=("Cargo.toml", "pom.xml")),
     Rule("bin", "build", manifests=_DOTNET_FILES, suffixes=_DOTNET_SUFFIXES),
     Rule("obj", "build", manifests=_DOTNET_FILES, suffixes=_DOTNET_SUFFIXES),
@@ -471,6 +483,11 @@ class SweepRun:
     def note_denied(self, what: str) -> None:
         with self._lock:
             self._denied.append(what)
+
+    def note_row_error(self, row: Finding, message: str) -> None:
+        with self._lock:
+            row.error = message
+            self._denied.append(f"{row.path}: {message}")
 
     def mark_truncated(self) -> None:
         """The sweep ran out of budget: every total below is a floor."""
@@ -973,38 +990,91 @@ def run_sweep(
 
         job.enter_phase("measure")
         total = max(1, len(kept))
-        for index, row in enumerate(kept):
-            cancel.raise_if_cancelled()
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if remaining is not None and remaining <= 0:
-                run.mark_truncated()
-                job.log(
-                    Level.WARN,
-                    f"Hết thời gian: còn {len(kept) - index} thư mục chưa đo.",
-                    f"Out of time: {len(kept) - index} folder(s) not measured.",
-                )
-                break
-            job.set_phase_progress(
-                index / total,
-                detail_vi=f"Đang đo {row.project_name}\\{row.name}…",
-                detail_en=f"Measuring {row.project_name}\\{row.name}…",
-            )
+        cancel.raise_if_cancelled()
+
+        def _measure_finding(row: Finding) -> tuple[Finding, WalkResult | None, OSError | None]:
+            if cancel.cancelled:
+                return row, None, None
+            rem = None if deadline is None else deadline - time.monotonic()
+            if rem is not None and rem <= 0:
+                return row, None, None
             try:
                 walk = walk_size(
                     row.path,
                     cancel=cancel,
-                    budget_s=remaining,
+                    budget_s=rem,
                     size_on_disk=active.size_on_disk,
                     cache=scan_cache,
                 )
+                return row, walk, None
             except OSError as exc:
-                # walk_size absorbs everything inside the tree; this is the
-                # finding's own directory being unusable.
-                row.error = f"{exc.strerror or exc}"
-                run.note_denied(f"{row.path}: {exc.strerror or exc}")
-                continue
-            run.measured(row, walk)
-            job.set_phase_progress((index + 1) / total)
+                return row, None, exc
+
+        initial_rem = None if deadline is None else deadline - time.monotonic()
+        if kept and initial_rem is not None and initial_rem <= 0:
+            run.mark_truncated()
+            job.log(
+                Level.WARN,
+                f"Hết thời gian: còn {len(kept)} thư mục chưa đo.",
+                f"Out of time: {len(kept)} folder(s) not measured.",
+            )
+        elif len(kept) <= 1:
+            for index, row in enumerate(kept):
+                cancel.raise_if_cancelled()
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    run.mark_truncated()
+                    job.log(
+                        Level.WARN,
+                        f"Hết thời gian: còn {len(kept) - index} thư mục chưa đo.",
+                        f"Out of time: {len(kept) - index} folder(s) not measured.",
+                    )
+                    break
+                job.set_phase_progress(
+                    index / total,
+                    detail_vi=f"Đang đo {row.project_name}\\{row.name}…",
+                    detail_en=f"Measuring {row.project_name}\\{row.name}…",
+                )
+                _, walk, exc = _measure_finding(row)
+                if exc is not None:
+                    run.note_row_error(row, f"{exc.strerror or exc}")
+                    continue
+                if walk is not None:
+                    run.measured(row, walk)
+                job.set_phase_progress((index + 1) / total)
+        else:
+            workers = min(4, max(2, os.cpu_count() or 2), len(kept))
+            done_count = 0
+            skipped_budget = 0
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="adc-swp") as ex:
+                futs = [ex.submit(_measure_finding, row) for row in kept]
+                try:
+                    for fut in as_completed(futs):
+                        cancel.raise_if_cancelled()
+                        row, walk, exc = fut.result()
+                        done_count += 1
+                        if exc is not None:
+                            run.note_row_error(row, f"{exc.strerror or exc}")
+                        elif walk is not None:
+                            run.measured(row, walk)
+                        else:
+                            skipped_budget += 1
+                            run.mark_truncated()
+                        job.set_phase_progress(
+                            done_count / total,
+                            detail_vi=f"Đang đo {row.project_name}\\{row.name}…",
+                            detail_en=f"Measuring {row.project_name}\\{row.name}…",
+                        )
+                except CancelledError:
+                    for fut in futs:
+                        fut.cancel()
+                    raise
+            if skipped_budget > 0:
+                job.log(
+                    Level.WARN,
+                    f"Hết thời gian: còn {skipped_budget} thư mục chưa đo.",
+                    f"Out of time: {skipped_budget} folder(s) not measured.",
+                )
 
         final = run.totals()
         if final["truncated"]:

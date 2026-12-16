@@ -281,7 +281,8 @@
         ui.el('span', { class: 'hist__item-dur num', text: i18n.fmtDuration(r.duration_s) }),
         ui.el('span', {
           class: 'hist__item-targets',
-          text: i18n.tn('history.targets', (r.targets || []).length)
+          text: i18n.tn('history.targets', typeof r.targets === 'number'
+            ? r.targets : ((r.targets || []).length))
         })
       ])
     ]);
@@ -300,7 +301,7 @@
     }
     if (!reports.length) {
       box.appendChild(ui.emptyState({
-        icon: 'icon-history', i18n: 'history.empty', body: 'history.empty.body'
+        icon: 'icon-history', i18n: 'history.empty'
       }));
       return;
     }
@@ -399,10 +400,7 @@
       ui.stat({ i18n: 'history.reclaimed', value: i18n.fmtBytes(body.reclaimed_total) }),
       ui.stat({
         i18n: 'history.free_delta',
-        value: i18n.fmtBytes(body.free_delta_total, { signed: true }),
-        /* A translated sentence handed over as free text, which is why relang() rebuilds
-           this pane instead of leaving it to i18n.apply(). */
-        hint: i18n.t('history.free_delta.hint')
+        value: i18n.fmtBytes(body.free_delta_total, { signed: true })
       }),
       ui.stat({ i18n: 'history.touched', value: i18n.fmtInt(touched) })
     ]);
@@ -531,7 +529,7 @@
       dom.logWrap.hidden = true;
       dom.log.clear();
       box.appendChild(ui.emptyState({
-        icon: 'icon-info', i18n: 'history.pick', body: 'history.pick.body'
+        icon: 'icon-info', i18n: 'history.pick'
       }));
       return;
     }
@@ -561,7 +559,7 @@
   function mount(host) {
     var volsBox = ui.el('div', { class: 'hist__vols' });
     var volsCard = ui.card({
-      i18n: 'history.free_now', sub: 'history.free_now.sub',
+      i18n: 'history.free_now',
       icon: 'icon-disk', class: 'hist__vols-card'
     });
     volsCard.body.appendChild(volsBox);
@@ -572,7 +570,7 @@
       class: 'hist__list', role: 'group', i18nAttr: 'aria-label:history.runs'
     });
     var listCard = ui.card({
-      i18n: 'history.runs', sub: 'history.runs.sub', icon: 'icon-history',
+      i18n: 'history.runs', icon: 'icon-history',
       class: 'hist__runs-card'
     });
     listCard.body.appendChild(list);

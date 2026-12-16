@@ -31,7 +31,9 @@ import threading
 import time
 import uuid
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Final
 
 from .audit import get as get_logger
@@ -409,6 +411,33 @@ def _item_from(
     )
 
 
+def _has_any_file(paths: Sequence[str]) -> bool:
+    """Fast O(1) short-circuit probe: True as soon as any file exists under *paths*."""
+    for root in paths:
+        if not os.path.exists(root):
+            continue
+        if Path(root).is_file():
+            return True
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_file(follow_symlinks=False):
+                                return True
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(entry.path)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    return False
+
+
 def _dry_run_item(
     target: Target,
     settings: Settings,
@@ -433,6 +462,15 @@ def _dry_run_item(
         return _new_item(target, settings, skipped_reason=f"could not locate: {exc}")
     if not resolution.available:
         return _new_item(target, settings, skipped_reason=resolution.reason or "not present")
+    if (
+        target.strategy.kind == "tool"
+        and resolution.measurable
+        and resolution.paths
+        and not _has_any_file(resolution.paths)
+    ):
+        return _new_item(
+            target, settings, paths=resolution.paths, skipped_reason="nothing to remove"
+        )
     try:
         guard = _guard_for(resolution, settings)
     except (GuardError, ValueError) as exc:
@@ -498,9 +536,9 @@ def plan(
     """
     active = settings if settings is not None else load_settings()
     cancel = CancelToken(budget_s)
-    items: list[PlanItem] = []
     seen: set[str] = set()
     requested: Sequence[object] = [target_ids] if isinstance(target_ids, str) else target_ids
+    ordered_entries: list[tuple[str, Target | None]] = []
     for raw in requested:
         if not isinstance(raw, str):
             continue
@@ -508,13 +546,36 @@ def plan(
         if not target_id or target_id in seen:
             continue
         seen.add(target_id)
-        target = find(target_id)
-        if target is None:
-            items.append(_unknown_item(target_id))
-            continue
-        items.append(
-            _dry_run_item(target, active, cancel=cancel, allow_dangerous=allow_dangerous)
-        )
+        ordered_entries.append((target_id, find(target_id)))
+
+    valid_pairs = [(idx, tgt) for idx, (_, tgt) in enumerate(ordered_entries) if tgt is not None]
+    use_parallel = len(valid_pairs) > 1 and (budget_s is None or budget_s >= 1.0)
+
+    items_opt: list[PlanItem | None] = [
+        None if tgt is not None else _unknown_item(tid)
+        for tid, tgt in ordered_entries
+    ]
+    if use_parallel:
+        workers = min(6, len(valid_pairs))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="adc-plan") as pool:
+            futs = {
+                idx: pool.submit(
+                    _dry_run_item,
+                    tgt,
+                    active,
+                    cancel=cancel,
+                    allow_dangerous=allow_dangerous,
+                )
+                for idx, tgt in valid_pairs
+            }
+            for idx, fut in futs.items():
+                items_opt[idx] = fut.result()
+    else:
+        for idx, tgt in valid_pairs:
+            items_opt[idx] = _dry_run_item(
+                tgt, active, cancel=cancel, allow_dangerous=allow_dangerous
+            )
+    items = [item for item in items_opt if item is not None]
     made = Plan(
         token=uuid.uuid4().hex,
         created_at=time.time(),
@@ -605,6 +666,19 @@ def _clean_one(job: Job, item: PlanItem, settings: Settings) -> None:
         outcome.skipped_reason = reason or "not present"
         emit(Level.WARN, f"Bỏ qua {target.name_vi}: {outcome.skipped_reason}",
              f"Skipped {target.name_en}: {outcome.skipped_reason}")
+        return
+
+    if (
+        target.strategy.kind == "tool"
+        and resolution.measurable
+        and resolution.paths
+        and not _has_any_file(resolution.paths)
+    ):
+        outcome.before = 0
+        outcome.after = 0
+        outcome.skipped_reason = "nothing to remove"
+        emit(Level.INFO, f"Bỏ qua {target.name_vi}: thư mục cache đang trống",
+             f"Skipped {target.name_en}: cache directory is already empty")
         return
 
     try:

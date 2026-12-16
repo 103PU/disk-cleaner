@@ -2,7 +2,7 @@
 ; docs/02-SPEC.md 9.2 & docs/03-PLAN.md P7
 
 #ifndef MyAppVersion
-#define MyAppVersion "2.7.0"
+#define MyAppVersion "2.8.0"
 #endif
 #define MyAppName "Disk CleanUp"
 #define MyAppPublisher "Antigravity"
@@ -75,8 +75,10 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
-    // SPEC 6.5: Remove Task Scheduler task if created
+    // SPEC 6.5: Remove Task Scheduler tasks and HKCU Run fallback if created
     Exec('schtasks.exe', '/Delete /TN "DiskCleanUp_AutoClean" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec('schtasks.exe', '/Delete /TN "DiskCleanUp_DiskGuard" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DiskCleanUp_DiskGuard');
   end;
   if CurUninstallStep = usPostUninstall then
   begin

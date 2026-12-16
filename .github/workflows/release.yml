@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.2.0)'
+        description: 'Release tag name (e.g. v2.8.0)'
         required: true
-        default: 'v2.2.0'
+        default: 'v2.8.0'
 
 permissions:
   contents: write
@@ -52,7 +52,7 @@ jobs:
         shell: pwsh
         run: |
           $Tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "${{ github.event.inputs.tag }}" }
-          if (-not $Tag) { $Tag = "v2.7.0" }
+          if (-not $Tag) { $Tag = "v2.8.0" }
           $ZipName = "DiskCleanUp-$Tag-windows-x64-portable.zip"
           Compress-Archive -Path "dist/DiskCleanUp" -DestinationPath "dist/$ZipName" -Force
           
@@ -81,11 +81,12 @@ jobs:
             Windows 64-bit disk reclamation utility and multi-volume storage analyzer.
 
             ### ✨ What's New in this Release:
-            - **🧠 Deep Cleaning: AI Agent Sessions**: Quét & dọn dẹp an toàn các phiên chat cũ (>48h), task logs, SQLite WAL phình to của Antigravity CLI (`agy`), Kiro-Cli (`kas`), GitHub Copilot CLI, và Orca updater.
-            - **⚡ Non-blocking uv cache prune**: Tự động vượt qua các process con ngầm với cờ `--force`, giải phóng hàng GB cache gói Python.
-            - **🐳 Docker Builder Cache**: Dọn dẹp layer thừa và dangling build cache của Docker daemon.
-            - **📋 Extended Catalogue**: Mở rộng từ 49 lên 54 targets chuyên sâu bảo vệ dung lượng ổ C:.
-            - **🖥️ Responsive UI & History Layout**: Tối ưu co giãn bảng dữ liệu lịch sử, xử lý overlay xác nhận xóa an toàn.
+            - **🧠 AI & Brain 7-Signal Analyzer + Dynamic Agent Advisor**: Tự động quét và tách biệt rác máy tự sinh (`.system_generated`, logs, bản cập nhật `.exe*.old`, phiên bản cũ Claude/Devin, Grok/Headroom/9Router `.bak*`, Zed `npx`) khỏi tài liệu `.md`/plan. Tự bắt **9Router**, hỗ trợ **Orca-style Flexible Providers**, bộ chọn model riêng từng provider, và gọi Agent đã cài để phỏng đoán rủi ro trước khi xoá.
+            - **⚡ 2-Stage 1-Click Agent Auto-Clean**: Tự dọn tức thì rác tự sinh thuần + kiểm tra AI nối tiếp cho các mục cần phán đoán và xoá thẳng giải phóng dung lượng ổ đĩa ngay lập tức (không đọng 0 MB trong Thùng rác).
+            - **🔍 Live Bloat Diagnosis (Chẩn đoán phình ổ)**: Tab chẩn đoán mới trong Khám phá ổ đĩa chỉ rõ Top thư mục chiếm dụng lớn nhất và các tệp ≥ 10 MB vừa phình to gần đây (6h / 24h / 3 ngày).
+            - **🛡️ Anti-0MB Disk Guard**: Watchdog nền + tác vụ Windows tự động phát hiện ổ sắp nghẽn 0 MB và giải cứu an toàn tầng SAFE + log AI tự sinh.
+            - **🎯 88 Curated Cleanup Targets & Fast Kernel**: Mở rộng 54 → 88 targets (`uv cache clean`, tách riêng `npm _cacache` & `npx _npx`, `puccinialin`, `LocalLow\Intel\ShaderCache`, `orca/logs`, `grok`, `headroom`/`9router`), tăng tốc quét với Win32 `FindFirstFileExW` + SQLite WAL cache, dry-run song song và giữ nguyên `--data-dir` khi nâng quyền Administrator.
+            - **🖥️ Compact Minimalist Bilingual UI**: Chuẩn hoá giao diện tinh gọn, bỏ chữ mô tả dư thừa, 0 cổng TCP, CSP nghiêm ngặt, 100% đối xứng Tiếng Việt / English.
 
             ### 📥 Download Options (Tải về sử dụng)
 

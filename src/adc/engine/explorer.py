@@ -40,6 +40,7 @@ import stat
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -52,7 +53,7 @@ from .fsutil import (
     is_reparse,
     walk_size,
 )
-from .jobs import CancelToken, Job, JobKind, JobRunner, Level, Phase
+from .jobs import CancelledError, CancelToken, Job, JobKind, JobRunner, Level, Phase
 from .scanner import budget_from_env, cache_enabled
 from .settings import Settings
 from .volumes import volume_letter
@@ -319,6 +320,11 @@ class ExploreRun:
         with self._lock:
             self._denied.append(what)
 
+    def note_row_error(self, row: ExploreRow, message: str) -> None:
+        with self._lock:
+            row.error = message
+            self._denied.append(f"{row.path}: {message}")
+
     def mark_truncated(self) -> None:
         """The level ran out of budget: every total below is a floor."""
         with self._lock:
@@ -537,43 +543,101 @@ def run_explore(
 
         job.enter_phase("measure")
         total = max(1, len(pending))
-        for index, row in enumerate(pending):
-            cancel.raise_if_cancelled()
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if remaining is not None and remaining <= 0:
-                run.mark_truncated()
-                job.log(
-                    Level.WARN,
-                    f"Hết thời gian: còn {len(pending) - index} thư mục chưa đo",
-                    f"Out of time: {len(pending) - index} folder(s) not measured",
-                )
-                break
-            job.set_phase_progress(
-                index / total,
-                detail_vi=f"Đang đo {row.name}…",
-                detail_en=f"Measuring {row.name}…",
-            )
+        cancel.raise_if_cancelled()
+
+        def _measure_child(row: ExploreRow) -> tuple[ExploreRow, WalkResult | None, OSError | None]:
+            if cancel.cancelled:
+                return row, None, None
+            rem = None if deadline is None else deadline - time.monotonic()
+            if rem is not None and rem <= 0:
+                return row, None, None
             try:
                 walk = walk_size(
                     row.path,
                     cancel=cancel,
-                    budget_s=remaining,
+                    budget_s=rem,
                     size_on_disk=active.size_on_disk,
                     cache=scan_cache,
                 )
+                return row, walk, None
             except OSError as exc:
-                # walk_size absorbs everything it meets *inside* the tree; this is
-                # the child folder itself being unusable.
-                row.error = f"{exc.strerror or exc}"
-                run.note_denied(f"{row.path}: {exc.strerror or exc}")
+                return row, None, exc
+
+        initial_rem = None if deadline is None else deadline - time.monotonic()
+        if pending and initial_rem is not None and initial_rem <= 0:
+            run.mark_truncated()
+            job.log(
+                Level.WARN,
+                f"Hết thời gian: còn {len(pending)} thư mục chưa đo",
+                f"Out of time: {len(pending)} folder(s) not measured",
+            )
+        elif len(pending) <= 1:
+            for index, row in enumerate(pending):
+                cancel.raise_if_cancelled()
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    run.mark_truncated()
+                    job.log(
+                        Level.WARN,
+                        f"Hết thời gian: còn {len(pending) - index} thư mục chưa đo",
+                        f"Out of time: {len(pending) - index} folder(s) not measured",
+                    )
+                    break
+                job.set_phase_progress(
+                    index / total,
+                    detail_vi=f"Đang đo {row.name}…",
+                    detail_en=f"Measuring {row.name}…",
+                )
+                _, walk, exc = _measure_child(row)
+                if exc is not None:
+                    run.note_row_error(row, f"{exc.strerror or exc}")
+                    job.log(
+                        Level.WARN,
+                        f"Không đọc được {row.name}: {exc.strerror or exc}",
+                        f"Unreadable: {row.name}: {exc.strerror or exc}",
+                    )
+                    continue
+                if walk is not None:
+                    run.measured(row, walk)
+                job.set_phase_progress((index + 1) / total)
+        else:
+            workers = min(4, max(2, os.cpu_count() or 2), len(pending))
+            done_count = 0
+            skipped_budget = 0
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="adc-exp") as ex:
+                futs = [ex.submit(_measure_child, row) for row in pending]
+                try:
+                    for fut in as_completed(futs):
+                        cancel.raise_if_cancelled()
+                        row, walk, exc = fut.result()
+                        done_count += 1
+                        if exc is not None:
+                            run.note_row_error(row, f"{exc.strerror or exc}")
+                            job.log(
+                                Level.WARN,
+                                f"Không đọc được {row.name}: {exc.strerror or exc}",
+                                f"Unreadable: {row.name}: {exc.strerror or exc}",
+                            )
+                        elif walk is not None:
+                            run.measured(row, walk)
+                        else:
+                            skipped_budget += 1
+                            run.mark_truncated()
+                        job.set_phase_progress(
+                            done_count / total,
+                            detail_vi=f"Đang đo {row.name}…",
+                            detail_en=f"Measuring {row.name}…",
+                        )
+                except CancelledError:
+                    for fut in futs:
+                        fut.cancel()
+                    raise
+            if skipped_budget > 0:
                 job.log(
                     Level.WARN,
-                    f"Không đọc được {row.name}: {exc.strerror or exc}",
-                    f"Unreadable: {row.name}: {exc.strerror or exc}",
+                    f"Hết thời gian: còn {skipped_budget} thư mục chưa đo",
+                    f"Out of time: {skipped_budget} folder(s) not measured",
                 )
-                continue
-            run.measured(row, walk)
-            job.set_phase_progress((index + 1) / total)
 
         job.enter_phase("rank")
         totals = run.totals()

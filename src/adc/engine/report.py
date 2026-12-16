@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -170,6 +172,123 @@ def write_report(body: dict[str, Any], *, directory: Path | None = None) -> Path
 def save(job: Job, **kwargs: Any) -> Path:
     """Build and write in one call -- what the job runner uses on completion."""
     return write_report(build_report(job, **kwargs))
+
+
+def write_agent_clean_report(
+    *,
+    per_item: Sequence[Mapping[str, Any]],
+    reclaimed_bytes: int,
+    deleted_items: int,
+    failed_items: int,
+    errors: Sequence[str],
+    started_at: float,
+    finished_at: float,
+    free_before: dict[str, int] | None = None,
+    free_after: dict[str, int] | None = None,
+    directory: Path | None = None,
+) -> str | None:
+    """Persist a History receipt for an AI & Brain cleanup run (with AI Agent metadata)."""
+    job_id = f"clean-ai-{uuid.uuid4().hex[:12]}"
+    before = free_before or {}
+    after = free_after or {}
+    deltas = _deltas(before, after)
+
+    per_target: dict[str, dict[str, Any]] = {}
+    events: list[dict[str, Any]] = []
+    selection: list[str] = []
+    ai_backends: set[str] = set()
+
+    for idx, row in enumerate(per_item):
+        nid = str(row.get("node_id") or f"item{idx}")
+        agent = str(row.get("agent") or "agent")
+        name = str(row.get("name") or nid)
+        reclaimed = int(row.get("reclaimed") or 0)
+        files_deleted = int(row.get("files_deleted") or 0)
+        skipped_reason = row.get("skipped_reason")
+        err = row.get("error")
+        ai_backend = row.get("ai_backend")
+        ai_verdict = row.get("ai_verdict")
+        ai_conf = row.get("ai_confidence")
+
+        if isinstance(ai_backend, str) and ai_backend.strip():
+            ai_backends.add(ai_backend.strip())
+
+        ai_note = ""
+        if ai_backend and ai_verdict:
+            conf_part = f" {ai_conf}%" if isinstance(ai_conf, int) else ""
+            ai_note = f"[AI: {ai_backend} -> {ai_verdict}{conf_part}]"
+
+        note_parts = [p for p in (str(skipped_reason) if skipped_reason else "", ai_note) if p]
+        if err and not skipped_reason:
+            note_parts.append(str(err))
+
+        key = f"ai_{agent}_{nid[:8]}"
+        per_target[key] = {
+            "target_id": f"[{agent}] {name}",
+            "reclaimed": reclaimed,
+            "files_deleted": files_deleted,
+            "files_locked": 0,
+            "denied": 0,
+            "skipped_reason": " · ".join(note_parts) if note_parts else None,
+        }
+        if not skipped_reason:
+            selection.append(nid)
+            events.append(
+                {
+                    "ts": finished_at,
+                    "level": "error" if err else "info",
+                    "message_vi": (
+                        f"Đã dọn [{agent}] {name}: thu hồi {reclaimed} B "
+                        f"({files_deleted} tệp) {ai_note}".strip()
+                    ),
+                    "message_en": (
+                        f"Cleaned [{agent}] {name}: reclaimed {reclaimed} B "
+                        f"({files_deleted} file(s)) {ai_note}".strip()
+                    ),
+                }
+            )
+        else:
+            events.append(
+                {
+                    "ts": finished_at,
+                    "level": "warn",
+                    "message_vi": f"Đã bỏ qua [{agent}] {name}: {skipped_reason} {ai_note}".strip(),
+                    "message_en": f"Skipped [{agent}] {name}: {skipped_reason} {ai_note}".strip(),
+                }
+            )
+
+    state = "failed" if (failed_items > 0 and deleted_items == 0) else "done"
+    body: dict[str, Any] = {
+        "schema": SCHEMA_VERSION,
+        "job_id": job_id,
+        "kind": "clean",
+        "state": state,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "duration_s": round(max(0.0, finished_at - started_at), 3),
+        "cancelled": False,
+        "error": "; ".join(errors[:3]) if errors else None,
+        "selection": selection,
+        "reclaimed_total": reclaimed_bytes,
+        "free_delta_total": sum(d.free_delta for d in deltas),
+        "volumes": [d.as_dict() for d in deltas],
+        "volumes_now": _volume_table(),
+        "per_target": per_target,
+        "events": events,
+        "notes": {
+            "source": "agent_clean",
+            "ai_backends": sorted(ai_backends),
+            "deleted_items": deleted_items,
+            "failed_items": failed_items,
+        },
+        "written_at": time.time(),
+    }
+    try:
+        write_report(body, directory=directory)
+        prune_reports(directory=directory)
+    except OSError:
+        return None
+    return job_id
 
 
 def load_report(job_id: str, *, directory: Path | None = None) -> dict[str, Any] | None:

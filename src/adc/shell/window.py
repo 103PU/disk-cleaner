@@ -205,6 +205,7 @@ def run(*, relaunched: bool = False, debug: bool = False) -> int:
             win.close_handle(handle)
         return 0
 
+    bridge: Bridge | None = None
     try:
         url = index_url()
         if would_start_server(url):
@@ -212,6 +213,7 @@ def run(*, relaunched: bool = False, debug: bool = False) -> int:
             # The whole SEC-01..03 class came from having one.
             raise RuntimeError(f"refusing to open: {url} would start an HTTP server")
         bridge = Bridge(on_relaunch=_shutdown, on_pick_folder=_pick_folder)
+        bridge._start_guard()
         webview.create_window(
             WINDOW_TITLE,
             url=url,
@@ -233,6 +235,8 @@ def run(*, relaunched: bool = False, debug: bool = False) -> int:
         webview.start(gui="edgechromium", debug=debug, icon=icon_path())
         assert_no_server()
     finally:
+        if bridge is not None:
+            bridge._stop_guard()
         # Released on the way out, including after a crash: a mutex left held by a
         # dead process is freed by the kernel, but the elevation handoff waits on
         # this handle and should not have to wait for the kernel to notice.

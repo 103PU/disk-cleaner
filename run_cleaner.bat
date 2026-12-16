@@ -39,7 +39,7 @@ if not defined PYEXE (
 
 :: If the compiled standalone executable exists, launch it directly
 if exist "%~dp0dist\DiskCleanUp\DiskCleanUp.exe" (
-    echo Launching Disk CleanUp v2.0...
+    echo Launching Disk CleanUp v2.8.0...
     start "" "%~dp0dist\DiskCleanUp\DiskCleanUp.exe" %*
     goto :end
 )

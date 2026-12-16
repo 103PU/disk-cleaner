@@ -54,33 +54,24 @@
   var volumeRows = null;    /* volumes().volumes; null until they land */
   var volumesFailed = false;
   var savedTimer = null;
+  var advisorState = {
+    loaded: false,
+    probing: false,
+    selectedBackend: '',
+    config: { backend: '', model: '', endpoint: '', custom_cli: '', timeout_s: 90, max_batch: 12 },
+    backends: []
+  };
 
   /* --- control builders --------------------------------------------------------- */
 
-  /*
-   * ui.field plus the one thing it does not do: name the help paragraph and point the
-   * control at it with aria-describedby, so "0 means no budget" is announced WITH the input
-   * rather than only when a screen reader user tabs past it. ui.field already sets
-   * control.id and the label's for.
-   */
   function mkField(o) {
-    var node = ui.field(o);
-    if (o.help && o.id && o.control) {
-      var help = node.querySelector('.field__help');
-      if (help) {
-        help.id = o.id + '-help';
-        o.control.setAttribute('aria-describedby', help.id);
-      }
-    }
-    return node;
+    return ui.field(o);
   }
 
-  /* One card per group. The subtitle key is the title key plus ".sub" by convention, so a
-     card cannot half-exist in the dictionary, and the fields go in one wrapper layout.css
-     can space as a unit. */
+  /* One card per group, with fields wrapped in one spacing container. */
   function sectionCard(titleKey, iconName, fields) {
     var c = ui.card({
-      i18n: titleKey, sub: titleKey + '.sub', icon: iconName, class: 'settings__card'
+      i18n: titleKey, icon: iconName, class: 'settings__card'
     });
     c.body.appendChild(ui.el('div', { class: 'settings__fields' }, fields));
     return c;
@@ -329,10 +320,8 @@
     });
 
     return sectionCard('settings.card.language', 'icon-settings', [
-      mkField({ i18n: 'lang.label', id: langId, control: langSel,
-        help: 'settings.language.help' }),
-      mkField({ i18n: 'settings.preset', id: presetId, control: presetSel,
-        help: 'settings.preset.help' })
+      mkField({ i18n: 'lang.label', id: langId, control: langSel }),
+      mkField({ i18n: 'settings.preset', id: presetId, control: presetSel })
     ]);
   }
 
@@ -357,16 +346,12 @@
     });
 
     return sectionCard('settings.card.scanning', 'icon-disk', [
-      mkField({ i18n: 'settings.size_on_disk', id: sodId, control: sod,
-        help: 'settings.size_on_disk.help' }),
-      mkField({ i18n: 'settings.min_age', id: ageId, control: age,
-        help: 'settings.min_age.help' }),
-      mkField({ i18n: 'settings.budget', id: budgetId, control: budget,
-        help: 'settings.budget.help' }),
+      mkField({ i18n: 'settings.size_on_disk', id: sodId, control: sod }),
+      mkField({ i18n: 'settings.min_age', id: ageId, control: age }),
+      mkField({ i18n: 'settings.budget', id: budgetId, control: budget }),
       /* volume_ids sits with the scanning fields rather than in field order: it scopes the
          walk, and the safety card is about what may be deleted. */
-      mkField({ i18n: 'settings.volumes', id: volId, control: volumeGroup(s, volId),
-        help: 'settings.volumes.help' })
+      mkField({ i18n: 'settings.volumes', id: volId, control: volumeGroup(s, volId) })
     ]);
   }
 
@@ -410,14 +395,11 @@
     ]);
 
     return sectionCard('settings.card.safety', 'icon-shield', [
-      mkField({ i18n: 'settings.confirm_dangerous', id: confirmId, control: confirmBox,
-        help: 'settings.confirm_dangerous.help' }),
-      mkField({ i18n: 'settings.restore_point', id: restoreId, control: restoreBox,
-        help: 'settings.restore_point.help' }),
-      mkField({ i18n: 'settings.exclusions', id: excId, control: area,
-        help: 'settings.exclusions.help' }),
+      mkField({ i18n: 'settings.confirm_dangerous', id: confirmId, control: confirmBox }),
+      mkField({ i18n: 'settings.restore_point', id: restoreId, control: restoreBox }),
+      mkField({ i18n: 'settings.exclusions', id: excId, control: area }),
       excActions,
-      mkField({ i18n: 'settings.reset', id: resetId, help: 'settings.reset.help',
+      mkField({ i18n: 'settings.reset', id: resetId,
         control: ui.btn({
           i18n: 'settings.reset.button', icon: 'icon-refresh', variant: 'danger',
           on: { click: resetToDefaults }
@@ -588,7 +570,7 @@
 
   function updatesCard() {
     var c = ui.card({
-      i18n: 'settings.updates', sub: 'settings.updates.sub', icon: 'icon-refresh', class: 'settings__card'
+      i18n: 'settings.updates', icon: 'icon-refresh', class: 'settings__card'
     });
 
     var fields = ui.el('div', { class: 'settings__fields' });
@@ -596,7 +578,7 @@
 
     var curLine = ui.el('p', {}, [
       ui.el('span', { i18n: 'settings.updates.current' }),
-      ui.el('span', { class: 'mono', text: 'v' + (updateState.info && updateState.info.current_version ? updateState.info.current_version : '2.2.0') })
+      ui.el('span', { class: 'mono', text: 'v' + (updateState.info && updateState.info.current_version ? updateState.info.current_version : '2.7.0') })
     ]);
     infoBox.appendChild(curLine);
 
@@ -624,7 +606,6 @@
     }
 
     if (!updateState.checked) {
-      infoBox.appendChild(ui.el('p', { class: 'settings__hint', i18n: 'settings.updates.idle' }));
       fields.appendChild(infoBox);
       fields.appendChild(ui.el('div', { class: 'settings__actions' }, [
         ui.btn({
@@ -707,6 +688,343 @@
 
   /* schema_version, small and dim. An identifier, not a quantity, so it does NOT go through
      fmtInt: a thousands separator in a version number would be wrong in both languages. */
+  function loadAdvisor(refresh) {
+    if (!ADC.api || typeof ADC.api.agentAdvisorStatus !== 'function') { return; }
+    advisorState.probing = true;
+    if (active && (refresh === true || !advisorState.loaded)) { render(); }
+    ADC.api.agentAdvisorStatus(refresh === true).then(function (data) {
+      advisorState.loaded = true;
+      advisorState.probing = false;
+      if (data && data.config) { advisorState.config = data.config; }
+      if (data && typeof data.selected_backend === 'string') {
+        advisorState.selectedBackend = data.selected_backend;
+      }
+      if (data && data.backends) { advisorState.backends = data.backends; }
+      if (active) { render(); }
+    }, function () {
+      advisorState.loaded = true;
+      advisorState.probing = false;
+      if (active) { render(); }
+    });
+  }
+
+  function saveAdvisor(changes) {
+    if (!ADC.api || typeof ADC.api.agentAdvisorConfigSet !== 'function') { return; }
+    ADC.api.agentAdvisorConfigSet(changes).then(function (data) {
+      advisorState.loaded = true;
+      if (data && data.config) { advisorState.config = data.config; }
+      if (data && typeof data.selected_backend === 'string') {
+        advisorState.selectedBackend = data.selected_backend;
+      }
+      if (data && data.backends) { advisorState.backends = data.backends; }
+      if (active) { render(); flashSaved(); }
+    }, function (err) {
+      ui.showError(err);
+      if (active) { render(); }
+    });
+  }
+
+  function aiAdvisorCard() {
+    var cfg = advisorState.config || {};
+    var list = advisorState.backends || [];
+    var backendOpts = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var b = list[i];
+      var lbl = i18n.pickField(b, 'label') || b.id;
+      var det = b.selected_model || b.detail || '';
+      backendOpts.push({ value: b.id, text: lbl + (det ? ' (' + det + ')' : '') });
+    }
+    if (!backendOpts.length) {
+      backendOpts.push({ value: '', i18n: 'explorer.agents.ai_none_installed' });
+    }
+    var activeBackend = advisorState.selectedBackend || cfg.backend ||
+      (list.length ? list[0].id : '');
+    var activeInfo = null;
+    for (var ai = 0; ai < list.length; ai += 1) {
+      if (list[ai] && list[ai].id === activeBackend) { activeInfo = list[ai]; break; }
+    }
+    var backendSel = select(activeBackend, backendOpts, function (ev) {
+      if (ev.target.value) {
+        saveAdvisor({ backend: ev.target.value });
+      }
+    });
+    if (!list.length) {
+      backendSel.disabled = true;
+    }
+
+    var bmMap = (cfg.backend_models && typeof cfg.backend_models === 'object')
+      ? cfg.backend_models : {};
+    var currentModel = (activeBackend && bmMap[activeBackend]) ||
+      (cfg.backend === activeBackend ? (cfg.model || '') : '');
+    var discoveredModels = (activeInfo && activeInfo.models) ? activeInfo.models : [];
+    var modelOpts = [{ value: '', i18n: 'settings.ai.model_custom' }];
+    var seenM = {};
+    for (var mi = 0; mi < discoveredModels.length; mi += 1) {
+      var mName = String(discoveredModels[mi] || '').trim();
+      if (mName && !seenM[mName]) {
+        seenM[mName] = true;
+        modelOpts.push({ value: mName, text: mName });
+      }
+    }
+    var commitModel = function (nextVal) {
+      var trimmed = String(nextVal || '').trim();
+      var nextMap = {};
+      for (var k in bmMap) {
+        if (Object.prototype.hasOwnProperty.call(bmMap, k) && bmMap[k]) {
+          nextMap[k] = bmMap[k];
+        }
+      }
+      if (activeBackend) {
+        if (trimmed) { nextMap[activeBackend] = trimmed; }
+        else { delete nextMap[activeBackend]; }
+      }
+      saveAdvisor({
+        backend: activeBackend,
+        model: trimmed,
+        backend_models: nextMap
+      });
+    };
+
+    var modelPickSel = select(seenM[currentModel] ? currentModel : '', modelOpts, function (ev) {
+      commitModel(ev.target.value);
+    });
+
+    var modelInput = ui.el('input', {
+      type: 'text',
+      class: 'settings__text mono',
+      value: currentModel,
+      i18nAttr: 'placeholder:settings.ai.model_hint',
+      on: {
+        change: function (ev) {
+          commitModel(ev.target.value);
+        }
+      }
+    });
+
+    var customCliInput = ui.el('input', {
+      type: 'text',
+      class: 'settings__text mono',
+      value: cfg.custom_cli || '',
+      i18nAttr: 'placeholder:settings.ai.custom_cli_hint',
+      on: {
+        change: function (ev) {
+          saveAdvisor({ custom_cli: String(ev.target.value || '').trim() });
+        }
+      }
+    });
+
+    var endpointInput = ui.el('input', {
+      type: 'url',
+      class: 'settings__text mono',
+      value: cfg.endpoint || '',
+      i18nAttr: 'placeholder:settings.ai.endpoint_hint',
+      on: {
+        change: function (ev) {
+          saveAdvisor({ endpoint: String(ev.target.value || '').trim() });
+        }
+      }
+    });
+
+    var sessionKeyInput = ui.el('input', {
+      type: 'password',
+      class: 'settings__text mono',
+      value: '',
+      i18nAttr: 'placeholder:settings.ai.session_key_hint',
+      on: {
+        change: function (ev) {
+          var rawKey = String(ev.target.value || '').trim();
+          ev.target.value = '';
+          if (!activeBackend) { return; }
+          saveAdvisor({
+            session_api_key_target: activeBackend,
+            session_api_key: rawKey
+          });
+        }
+      }
+    });
+
+    var batchInput = ui.el('input', {
+      type: 'number',
+      class: 'settings__num num',
+      min: '1',
+      max: '30',
+      step: '1',
+      inputmode: 'numeric',
+      value: String(typeof cfg.max_batch === 'number' ? cfg.max_batch : 12),
+      on: {
+        change: function (ev) {
+          var n = Math.floor(Number(ev.target.value));
+          if (!isFinite(n) || n < 1) { n = 1; }
+          if (n > 30) { n = 30; }
+          ev.target.value = String(n);
+          saveAdvisor({ max_batch: n });
+        }
+      }
+    });
+
+    /* Orca-style Flexible Custom Providers */
+    var savedProviders = (cfg.providers && cfg.providers.length) ? cfg.providers : [];
+    var provRows = [];
+    for (var pi = 0; pi < savedProviders.length; pi += 1) {
+      var pr = savedProviders[pi];
+      if (!pr || !pr.id) { continue; }
+      var prMeta = (pr.protocol || 'openai_chat') + ' · ' + (pr.endpoint || '');
+      provRows.push(ui.el('div', { class: 'settings__ai-prov-row' }, [
+        ui.el('div', { class: 'settings__ai-prov-meta' }, [
+          ui.el('strong', { text: pr.name || pr.id }),
+          ui.el('span', { class: 'mono', text: prMeta })
+        ]),
+        ui.el('div', { class: 'settings__ai-prov-acts' }, [
+          ui.btn({
+            i18n: 'settings.ai.prov_use',
+            variant: 'ghost',
+            size: 'sm',
+            on: {
+              click: (function (pid) {
+                return function () { saveAdvisor({ backend: pid }); };
+              })(pr.id)
+            }
+          }),
+          ui.btn({
+            i18n: 'settings.ai.prov_remove',
+            variant: 'ghost',
+            size: 'sm',
+            on: {
+              click: (function (pid) {
+                return function () {
+                  var nextList = savedProviders.filter(function (x) { return x && x.id !== pid; });
+                  var patch = { providers: nextList };
+                  if (activeBackend === pid) { patch.backend = ''; }
+                  saveAdvisor(patch);
+                };
+              })(pr.id)
+            }
+          })
+        ])
+      ]));
+    }
+
+    var provNameInput = ui.el('input', {
+      type: 'text',
+      class: 'settings__text',
+      i18nAttr: 'placeholder:settings.ai.prov_name_hint'
+    });
+    var provProtoSel = select('openai_chat', [
+      { value: 'openai_chat', i18n: 'settings.ai.prov_proto_openai_chat' },
+      { value: 'openai_responses', i18n: 'settings.ai.prov_proto_openai_responses' },
+      { value: 'anthropic', i18n: 'settings.ai.prov_proto_anthropic' },
+      { value: 'ollama', i18n: 'settings.ai.prov_proto_ollama' }
+    ], function () { /* committed on Add button */ });
+    var provUrlInput = ui.el('input', {
+      type: 'url',
+      class: 'settings__text mono',
+      i18nAttr: 'placeholder:settings.ai.endpoint_hint'
+    });
+    var provKeyEnvInput = ui.el('input', {
+      type: 'text',
+      class: 'settings__text mono',
+      i18nAttr: 'placeholder:settings.ai.prov_key_env_hint'
+    });
+    var provModelsInput = ui.el('input', {
+      type: 'text',
+      class: 'settings__text mono',
+      i18nAttr: 'placeholder:settings.ai.prov_models_hint'
+    });
+
+    var addProvider = function () {
+      var pName = String(provNameInput.value || '').trim();
+      var pUrl = String(provUrlInput.value || '').trim();
+      if (!pName || !/^https?:/i.test(pUrl)) {
+        ui.toast(i18n.t('settings.ai.prov_invalid'), { kind: 'warn' });
+        return;
+      }
+      var slug = pName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 48);
+      if (!slug || !/^[a-z0-9]/.test(slug)) { slug = 'custom-' + String(savedProviders.length + 1); }
+      var pid = 'provider:' + slug;
+      var rawModels = String(provModelsInput.value || '').split(',').map(function (s) {
+        return s.trim();
+      }).filter(Boolean);
+      var entry = {
+        id: pid,
+        name: pName,
+        protocol: provProtoSel.value || 'openai_chat',
+        endpoint: pUrl,
+        api_key_env: String(provKeyEnvInput.value || '').trim(),
+        default_model: rawModels.length ? rawModels[0] : '',
+        models: rawModels
+      };
+      var nextList = savedProviders.filter(function (x) { return x && x.id !== pid; });
+      nextList.push(entry);
+      saveAdvisor({ providers: nextList, backend: pid });
+    };
+
+    var provForm = ui.el('div', { class: 'settings__ai-prov-form' }, [
+      ui.el('div', { class: 'settings__ai-prov-grid' }, [
+        mkField({ id: 'set-ai-prov-name', i18n: 'settings.ai.prov_name', control: provNameInput }),
+        mkField({ id: 'set-ai-prov-proto', i18n: 'settings.ai.prov_protocol', control: provProtoSel }),
+        mkField({ id: 'set-ai-prov-url', i18n: 'settings.ai.prov_url', control: provUrlInput }),
+        mkField({ id: 'set-ai-prov-keyenv', i18n: 'settings.ai.prov_key_env', control: provKeyEnvInput }),
+        mkField({ id: 'set-ai-prov-models', i18n: 'settings.ai.prov_models', control: provModelsInput })
+      ]),
+      ui.el('div', { class: 'settings__actions' }, [
+        ui.btn({
+          i18n: 'settings.ai.prov_add',
+          icon: 'icon-settings',
+          variant: 'primary',
+          size: 'sm',
+          on: { click: addProvider }
+        })
+      ])
+    ]);
+
+    var provSection = ui.el('div', { class: 'settings__ai-providers' },
+      provRows.concat([provForm]));
+
+    var statusChips = [];
+    for (var j = 0; j < list.length; j += 1) {
+      var item = list[j];
+      var name = i18n.pickField(item, 'label') || item.id;
+      var suffix = item.selected_model || item.detail || '';
+      statusChips.push(ui.tag({
+        tone: 'success',
+        icon: 'icon-safe',
+        text: name + (suffix ? ' · ' + suffix : '')
+      }));
+    }
+    if (activeInfo && activeInfo.has_api_key) {
+      statusChips.unshift(ui.tag({
+        tone: 'info',
+        icon: 'icon-shield',
+        i18n: 'settings.ai.session_key_active'
+      }));
+    }
+
+    var fields = [
+      mkField({ id: 'set-ai-backend', i18n: 'settings.ai.backend', control: backendSel }),
+      mkField({ id: 'set-ai-model-pick', i18n: 'settings.ai.model_pick', control: modelPickSel }),
+      mkField({ id: 'set-ai-model', i18n: 'settings.ai.model', control: modelInput }),
+      mkField({ id: 'set-ai-endpoint', i18n: 'settings.ai.endpoint', control: endpointInput }),
+      mkField({ id: 'set-ai-sesskey', i18n: 'settings.ai.session_key', control: sessionKeyInput }),
+      mkField({ id: 'set-ai-custom-cli', i18n: 'settings.ai.custom_cli', control: customCliInput }),
+      mkField({ id: 'set-ai-batch', i18n: 'settings.ai.max_batch', control: batchInput }),
+      mkField({ id: 'set-ai-providers', i18n: 'settings.ai.providers', control: provSection }),
+      ui.el('div', { class: 'settings__actions' }, [
+        ui.btn({
+          i18n: 'settings.ai.refresh',
+          icon: 'icon-refresh',
+          variant: 'ghost',
+          size: 'sm',
+          disabled: advisorState.probing,
+          on: { click: function () { loadAdvisor(true); } }
+        })
+      ])
+    ];
+    if (statusChips.length) {
+      fields.push(ui.el('div', { class: 'settings__ai-list' }, statusChips));
+    }
+    return sectionCard('settings.card.ai_advisor', 'icon-soon', fields);
+  }
+
   function versionLine(s) {
     return ui.el('p', { class: 'settings__version' }, [
       ui.el('span', { i18n: 'settings.schema' }),
@@ -723,7 +1041,6 @@
     return ui.emptyState({
       icon: 'icon-caution',
       i18n: 'settings.load_failed',
-      body: 'settings.load_failed.body',
       action: [ui.btn({
         i18n: 'action.retry', icon: 'icon-refresh', variant: 'primary',
         on: { click: retryLoad }
@@ -768,10 +1085,15 @@
       body.appendChild(loadFailedPanel());
       return;
     }
-    body.appendChild(languageCard(s));
-    body.appendChild(scanningCard(s));
-    body.appendChild(safetyCard(s));
-    body.appendChild(updatesCard(s));
+    body.appendChild(ui.el('div', { class: 'settings__col' }, [
+      languageCard(s),
+      scanningCard(s),
+      aiAdvisorCard()
+    ]));
+    body.appendChild(ui.el('div', { class: 'settings__col' }, [
+      safetyCard(s),
+      updatesCard(s)
+    ]));
     body.appendChild(versionLine(s));
     if (refocus) {
       var again = document.getElementById(refocus);
@@ -850,6 +1172,7 @@
        re-renders when it lands rather than holding the form back on a round trip. */
     if (presetNames === null) { loadCatalog(); }
     if (volumeRows === null && !volumesFailed) { loadVolumes(false); }
+    if (!advisorState.probing) { loadAdvisor(false); }
     if (updateState.progress && updateState.progress.status === 'downloading') {
       pollUpdateProgress();
     }

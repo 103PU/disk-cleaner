@@ -21,12 +21,13 @@ whose attributes say allocation differs from length.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,11 +36,18 @@ from . import platform_win as win
 from .jobs import CancelToken
 from .paths import ensure, scan_db
 
+# Captured at import time so tests that monkeypatch ``adc.engine.fsutil.os.scandir``
+# transparently run the ``os.scandir`` code path while production Windows walks use
+# the faster Win32 ``FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)`` kernel.
+_NATIVE_SCANDIR = os.scandir
+
 # Not in the stat module on non-Windows hosts, so they are spelled out.
+FILE_ATTRIBUTE_DIRECTORY = 0x0010
 FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
 FILE_ATTRIBUTE_SPARSE_FILE = 0x0200
 FILE_ATTRIBUTE_COMPRESSED = 0x0800
 _ALLOCATION_DIFFERS = FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED
+_SCAN_CACHE_MEM_LIMIT = 4096
 
 # How often the hot loop looks at the wall clock. Cancel is checked on *every*
 # entry (a flag read); time.monotonic() is a real call, so it is sampled.
@@ -141,6 +149,7 @@ class ScanCache:
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
         self._broken = False
+        self._mem: dict[str, tuple[int, int, int, float]] = {}
 
     def _connect(self) -> sqlite3.Connection | None:
         """Open on first use. A cache that cannot open is not an error."""
@@ -151,6 +160,9 @@ class ScanCache:
                 ensure(Path(self.path).parent)
             conn = sqlite3.connect(self.path, check_same_thread=False, timeout=2.0)
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("PRAGMA cache_size=-8000")
             conn.execute(self._SCHEMA)
             conn.commit()
         except (sqlite3.Error, OSError):
@@ -161,7 +173,13 @@ class ScanCache:
 
     def lookup(self, root: str, mtime_ns: int) -> tuple[int, int] | None:
         """``(size, files)`` for an unchanged, not-yet-stale root."""
+        now = time.time()
         with self._lock:
+            mem = self._mem.get(root)
+            if mem is not None:
+                if mem[0] == mtime_ns and (now - mem[3]) <= self.max_age_s:
+                    return mem[1], mem[2]
+                self._mem.pop(root, None)
             conn = self._connect()
             if conn is None:
                 return None
@@ -172,13 +190,18 @@ class ScanCache:
                 ).fetchone()
             except sqlite3.Error:
                 return None
-        if row is None or row[0] != mtime_ns:
-            return None
-        if time.time() - row[3] > self.max_age_s:
-            return None
-        return int(row[1]), int(row[2])
+            if row is None or row[0] != mtime_ns:
+                return None
+            if now - row[3] > self.max_age_s:
+                return None
+            size, files = int(row[1]), int(row[2])
+            if len(self._mem) >= _SCAN_CACHE_MEM_LIMIT:
+                self._mem.clear()
+            self._mem[root] = (mtime_ns, size, files, float(row[3]))
+            return size, files
 
     def store(self, root: str, mtime_ns: int, size: int, files: int) -> None:
+        now = time.time()
         with self._lock:
             conn = self._connect()
             if conn is None:
@@ -189,14 +212,18 @@ class ScanCache:
                     "VALUES (?, ?, ?, ?, ?) ON CONFLICT(root) DO UPDATE SET "
                     "mtime_ns=excluded.mtime_ns, size=excluded.size, "
                     "files=excluded.files, scanned_at=excluded.scanned_at",
-                    (root, mtime_ns, size, files, time.time()),
+                    (root, mtime_ns, size, files, now),
                 )
                 conn.commit()
             except sqlite3.Error:
                 return
+            if len(self._mem) >= _SCAN_CACHE_MEM_LIMIT:
+                self._mem.clear()
+            self._mem[root] = (mtime_ns, size, files, now)
 
     def close(self) -> None:
         with self._lock:
+            self._mem.clear()
             if self._conn is not None:
                 self._conn.close()
                 self._conn = None
@@ -262,6 +289,222 @@ def _measure_single_file(path: str, size_on_disk: bool) -> WalkResult:
     return result
 
 
+def _walk_size_win32(
+    root_abs: str,
+    result: WalkResult,
+    *,
+    cancel: CancelToken,
+    on_progress: ProgressFn | None,
+    deadline: float | None,
+    size_on_disk: bool,
+) -> None:
+    """Fast Windows kernel walker using ``FindFirstFileExW`` large-fetch buffers.
+
+    Uses ``FIND_EX_INFO_BASIC`` (skips 8.3 short-name lookups) +
+    ``FIND_FIRST_EX_LARGE_FETCH`` (64 KB kernel directory buffers) and reuses a
+    single ``WIN32_FIND_DATAW`` struct per walk, eliminating Python ``DirEntry``
+    and ``stat_result`` allocations on the hot loop while preserving every BUG-01,
+    BUG-12, and BUG-13 invariant.
+    """
+    find_first, find_next, find_close = win.fast_find_funcs()
+    fd = win.WIN32_FIND_DATAW()
+    pfd = ctypes.byref(fd)
+    invalid = win.INVALID_HANDLE_VALUE
+    info_basic = win.FIND_EX_INFO_BASIC
+    search_name = win.FIND_EX_SEARCH_NAME_MATCH
+    large_fetch = win.FIND_FIRST_EX_LARGE_FETCH
+    long_path_fn = win.long_path
+    reparse_bit = FILE_ATTRIBUTE_REPARSE_POINT
+    dir_bit = FILE_ATTRIBUTE_DIRECTORY
+    alloc_diff = _ALLOCATION_DIFFERS
+    missing_errs = (win.ERROR_FILE_NOT_FOUND, win.ERROR_PATH_NOT_FOUND, win.ERROR_NO_MORE_FILES)
+    monotonic = time.monotonic
+    clock_every = CLOCK_EVERY
+    progress_every = PROGRESS_EVERY
+
+    stack: list[str] = [root_abs]
+    seen = 0
+    stop = False
+    files = 0
+    dirs = 0
+    logical = 0
+    on_disk = 0
+    denied = result.denied
+    skipped_links = result.skipped_links
+
+    while stack and not stop:
+        if cancel.stopped or (deadline is not None and monotonic() >= deadline):
+            result.truncated = True
+            break
+        current = stack.pop()
+        base = current if current.endswith("\\") else current + "\\"
+        lp = long_path_fn(current)
+        pattern = (lp + "*") if lp.endswith("\\") else (lp + "\\*")
+
+        ctypes.set_last_error(0)
+        handle = find_first(pattern, info_basic, pfd, search_name, None, large_fetch)
+        if handle == invalid or not handle:
+            err = ctypes.get_last_error()
+            if err not in missing_errs:
+                denied.append(current)
+            continue
+
+        try:
+            while True:
+                name = fd.cFileName
+                if name != "." and name != "..":
+                    seen += 1
+                    if cancel.cancelled:
+                        stop = True
+                        result.truncated = True
+                        break
+                    if seen % clock_every == 0:
+                        out_of_time = deadline is not None and monotonic() >= deadline
+                        if out_of_time or cancel.expired:
+                            stop = True
+                            result.truncated = True
+                            break
+                        if on_progress is not None and seen % progress_every == 0:
+                            on_progress(files, on_disk if size_on_disk else logical, current)
+
+                    attrs = fd.dwFileAttributes
+                    if attrs & reparse_bit:
+                        skipped_links.append(base + name)
+                    elif attrs & dir_bit:
+                        dirs += 1
+                        stack.append(base + name)
+                    else:
+                        files += 1
+                        sz = (fd.nFileSizeHigh << 32) | fd.nFileSizeLow
+                        logical += sz
+                        if size_on_disk:
+                            if attrs & alloc_diff:
+                                on_disk += allocated_size(base + name, attrs, sz)
+                            else:
+                                on_disk += sz
+
+                if not find_next(handle, pfd):
+                    break
+        finally:
+            find_close(handle)
+
+    result.files = files
+    result.dirs = dirs
+    result.logical = logical
+    if size_on_disk:
+        result.on_disk = on_disk
+
+
+def fast_iter_files(
+    root: str,
+    *,
+    cancel: CancelToken | None = None,
+    deadline: float | None = None,
+    on_dir: Callable[[int, str], None] | None = None,
+) -> Iterator[tuple[str, str, int, int, float]]:
+    """Yield ``(name, path, size, attrs, mtime)`` for every regular file under *root*.
+
+    Skips all reparse points/junctions (BUG-01), respects *cancel* and *deadline*,
+    and uses Win32 ``FindFirstFileExW`` large-fetch buffers on Windows when
+    ``os.scandir`` has not been monkeypatched.
+    """
+    abs_root = os.path.abspath(root)
+    monotonic = time.monotonic
+    clock_every = CLOCK_EVERY
+    reparse_bit = FILE_ATTRIBUTE_REPARSE_POINT
+    dir_bit = FILE_ATTRIBUTE_DIRECTORY
+    scanned_dirs = 0
+
+    if win.IS_WINDOWS and os.scandir is _NATIVE_SCANDIR:
+        find_first, find_next, find_close = win.fast_find_funcs()
+        fd = win.WIN32_FIND_DATAW()
+        pfd = ctypes.byref(fd)
+        invalid = win.INVALID_HANDLE_VALUE
+        info_basic = win.FIND_EX_INFO_BASIC
+        search_name = win.FIND_EX_SEARCH_NAME_MATCH
+        large_fetch = win.FIND_FIRST_EX_LARGE_FETCH
+        long_path_fn = win.long_path
+        ft_to_unix = win.filetime_to_unix
+        stack: list[str] = [abs_root]
+        seen = 0
+
+        while stack:
+            if cancel is not None and cancel.stopped:
+                return
+            if deadline is not None and monotonic() >= deadline:
+                return
+            current = stack.pop()
+            scanned_dirs += 1
+            if on_dir is not None:
+                on_dir(scanned_dirs, current)
+            base = current if current.endswith("\\") else current + "\\"
+            lp = long_path_fn(current)
+            pattern = (lp + "*") if lp.endswith("\\") else (lp + "\\*")
+            handle = find_first(pattern, info_basic, pfd, search_name, None, large_fetch)
+            if handle == invalid or not handle:
+                continue
+            try:
+                while True:
+                    name = fd.cFileName
+                    if name != "." and name != "..":
+                        seen += 1
+                        if cancel is not None and cancel.cancelled:
+                            return
+                        if seen % clock_every == 0 and (
+                            (deadline is not None and monotonic() >= deadline)
+                            or (cancel is not None and cancel.expired)
+                        ):
+                            return
+                        attrs = fd.dwFileAttributes
+                        if not (attrs & reparse_bit):
+                            if attrs & dir_bit:
+                                stack.append(base + name)
+                            else:
+                                sz = (fd.nFileSizeHigh << 32) | fd.nFileSizeLow
+                                mtime = ft_to_unix(
+                                    fd.ftLastWriteTime.dwLowDateTime,
+                                    fd.ftLastWriteTime.dwHighDateTime,
+                                )
+                                yield name, base + name, sz, attrs, mtime
+                    if not find_next(handle, pfd):
+                        break
+            finally:
+                find_close(handle)
+        return
+
+    stack_sc: list[str] = [abs_root]
+    is_dir = stat.S_ISDIR
+    is_reg = stat.S_ISREG
+    while stack_sc:
+        if cancel is not None and cancel.stopped:
+            return
+        if deadline is not None and monotonic() >= deadline:
+            return
+        current = stack_sc.pop()
+        scanned_dirs += 1
+        if on_dir is not None:
+            on_dir(scanned_dirs, current)
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    if cancel is not None and cancel.stopped:
+                        return
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    attrs = getattr(st, "st_file_attributes", 0)
+                    if is_reparse(entry, attrs):
+                        continue
+                    mode = st.st_mode
+                    if is_dir(mode):
+                        stack_sc.append(entry.path)
+                    elif is_reg(mode):
+                        yield entry.name, entry.path, st.st_size, attrs, st.st_mtime
+        except OSError:
+            continue
+
+
 def walk_size(
     root: str | os.PathLike[str],
     *,
@@ -318,14 +561,38 @@ def walk_size(
             )
 
     result = WalkResult(root=root_abs, measured_on_disk=size_on_disk)
+    if win.IS_WINDOWS and os.scandir is _NATIVE_SCANDIR:
+        _walk_size_win32(
+            root_abs,
+            result,
+            cancel=cancel,
+            on_progress=on_progress,
+            deadline=deadline,
+            size_on_disk=size_on_disk,
+        )
+        result.elapsed_s = time.monotonic() - started
+        if cache is not None and not result.truncated:
+            cache.store(root_abs, root_st.st_mtime_ns, result.size, result.files)
+        return result
+
     stack: list[str] = [root_abs]
     seen = 0
     stop = False
+    scandir = os.scandir
+    is_dir = stat.S_ISDIR
+    monotonic = time.monotonic
+    reparse_bit = FILE_ATTRIBUTE_REPARSE_POINT
+    alloc_diff = _ALLOCATION_DIFFERS
+    clock_every = CLOCK_EVERY
+    progress_every = PROGRESS_EVERY
 
     while stack and not stop:
+        if cancel.stopped or (deadline is not None and monotonic() >= deadline):
+            result.truncated = True
+            break
         current = stack.pop()
         try:
-            scanner = os.scandir(current)
+            scanner = scandir(current)
         except PermissionError:
             result.denied.append(current)
             continue
@@ -344,13 +611,13 @@ def walk_size(
                         stop = True
                         result.truncated = True
                         break
-                    if seen % CLOCK_EVERY == 0:
-                        out_of_time = deadline is not None and time.monotonic() >= deadline
+                    if seen % clock_every == 0:
+                        out_of_time = deadline is not None and monotonic() >= deadline
                         if out_of_time or cancel.expired:
                             stop = True
                             result.truncated = True
                             break
-                        if on_progress is not None and seen % PROGRESS_EVERY == 0:
+                        if on_progress is not None and seen % progress_every == 0:
                             on_progress(result.files, result.size, current)
 
                     try:
@@ -360,22 +627,30 @@ def walk_size(
                         continue
 
                     attrs = getattr(st, "st_file_attributes", 0)
-                    if is_reparse(entry, attrs):
+                    if attrs:
+                        if attrs & reparse_bit:
+                            result.skipped_links.append(entry.path)
+                            continue
+                    elif is_reparse(entry, 0):
                         # BUG-01: do not descend, do not count. The target of a
                         # junction is either outside the tree (not ours to
                         # count) or inside it (counted on its own).
                         result.skipped_links.append(entry.path)
                         continue
 
-                    if stat.S_ISDIR(st.st_mode):
+                    if is_dir(st.st_mode):
                         result.dirs += 1
                         stack.append(entry.path)
                         continue
 
                     result.files += 1
-                    result.logical += st.st_size
+                    sz = st.st_size
+                    result.logical += sz
                     if size_on_disk:
-                        result.on_disk += allocated_size(entry.path, attrs, st.st_size)
+                        if attrs & alloc_diff:
+                            result.on_disk += allocated_size(entry.path, attrs, sz)
+                        else:
+                            result.on_disk += sz
             except OSError:
                 # scandir's iterator can fail part way through a directory.
                 result.denied.append(current)

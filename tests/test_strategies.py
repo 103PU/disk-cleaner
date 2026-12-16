@@ -511,7 +511,9 @@ def test_advise_touches_nothing_and_explains_in_both_languages(tree: Path) -> No
     assert Advise.reversible is True
 
 
-def test_agy_session_delete_preserves_active_and_recent_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_agy_session_delete_preserves_active_and_recent_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     base = tmp_path / "agy"
     brain = base / "brain"
     convs = base / "conversations"
@@ -541,7 +543,11 @@ def test_agy_session_delete_preserves_active_and_recent_sessions(tmp_path: Path,
     os.utime(str(brain / stale_sid), (old_time, old_time))
     os.utime(str(convs / f"{stale_sid}.db"), (old_time, old_time))
 
-    monkeypatch.setattr(AgySessionDelete, "_get_active_session_ids", staticmethod(lambda base_dir: {act_sid}))
+    monkeypatch.setattr(
+        AgySessionDelete,
+        "_get_active_session_ids",
+        staticmethod(lambda base_dir: {act_sid}),
+    )
 
     guard = Guard(roots=(str(brain), str(convs)))
     ctx = CleanContext(
@@ -564,3 +570,44 @@ def test_agy_session_delete_preserves_active_and_recent_sessions(tmp_path: Path,
     assert (brain / rec_sid).exists()
     assert (convs / f"{rec_sid}.db").exists()
     assert (brain / stale_sid).exists()
+
+
+def test_recycle_delete_whole_child_falls_back_to_unlocked_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When one locked file blocks recycling a folder, unlocked siblings still recycle."""
+    from adc.engine import platform_win as win
+
+    root = tmp_path / "cache"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    locked_f = sub / "locked.dat"
+    free_f = sub / "free.dat"
+    write_file(locked_f, size=1024)
+    write_file(free_f, size=2048)
+
+    norm_sub = os.path.normcase(os.path.realpath(str(sub)))
+    norm_locked = os.path.normcase(os.path.realpath(str(locked_f)))
+    recycled: list[str] = []
+
+    def fake_recycle(paths: list[str]) -> win.ShellOpResult:
+        for p in paths:
+            np = os.path.normcase(os.path.realpath(p))
+            if np in (norm_sub, norm_locked):
+                return win.ShellOpResult(ok=False, code=32, aborted=False)
+        for p in paths:
+            recycled.append(p)
+            if os.path.isfile(p):
+                os.remove(p)
+        return win.ShellOpResult(ok=True, code=0, aborted=False)
+
+    monkeypatch.setattr(win, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "recycle_delete", fake_recycle)
+    monkeypatch.setattr(win, "who_locks", lambda *_a, **_kw: [])
+
+    res = RecycleDelete().execute(_ctx(root, dry_run=False))
+    assert res.files_deleted == 1
+    assert not free_f.exists()
+    assert locked_f.exists()
+    assert len(recycled) == 1
+

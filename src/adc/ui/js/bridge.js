@@ -254,6 +254,10 @@
       return call('explore_start', volumeId || null, nodeId || null);
     },
     exploreReveal: function (nodeId) { return call('explore_reveal', nodeId); },
+    diskCulprits: function (volumeId, recentHours) {
+      return call('disk_culprits', volumeId || null,
+        typeof recentHours === 'number' ? recentHours : 6);
+    },
     largeFilesFind: function (volumeId, minSizeMb, limit) {
       return call('large_files_find', volumeId || null, minSizeMb || 100, limit || 100);
     },
@@ -333,6 +337,35 @@
     updaterDownloadStart: function () { return call('updater_download_start'); },
     updaterDownloadProgress: function () { return call('updater_download_progress'); },
     updaterDownloadCancel: function () { return call('updater_download_cancel'); },
-    updaterInstall: function () { return call('updater_install'); }
+    updaterInstall: function () { return call('updater_install'); },
+
+    /* AI Agent Brain & Artifact Analyzer */
+    agentAnalyze: function (scope, minSizeKb) {
+      return call('agent_analyze', scope || 'agents',
+        typeof minSizeKb === 'number' ? minSizeKb : 64);
+    },
+    agentCleanPlan: function (nodeIds, deleteMode) {
+      return call('agent_clean_plan', nodeIds || [], deleteMode || 'auto');
+    },
+    agentCleanExecute: function (planToken) {
+      return call('agent_clean_execute', planToken);
+    },
+    agentAdvisorStatus: function (refresh) {
+      return call('agent_advisor_status', refresh === true);
+    },
+    agentAdvisorConfigSet: function (config) {
+      return call('agent_advisor_config_set', config || {});
+    },
+    agentAdvise: function (nodeIds, backend, model, endpoint) {
+      return call('agent_advise', nodeIds || [], backend || null,
+        typeof model === 'string' ? model : null,
+        typeof endpoint === 'string' ? endpoint : null);
+    },
+    agentAdviseCancel: function () { return call('agent_advise_cancel'); },
+
+    /* Anti-0MB Disk Guard Automation */
+    guardStatus: function () { return call('guard_status'); },
+    guardConfigSet: function (config) { return call('guard_config_set', config || {}); },
+    guardRunNow: function (mode) { return call('guard_run_now', mode || 'dry_run'); }
   };
 })();

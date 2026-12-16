@@ -16,12 +16,14 @@ Key Invariants:
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -29,7 +31,7 @@ from typing import Any, ClassVar, Final
 from .audit import get as get_logger
 from .cleaner import new_job, run_clean
 from .cleaner import plan as build_plan
-from .paths import roaming_dir
+from .paths import install_dir, roaming_dir
 from .settings import load as load_settings
 from .targets import Risk, Target, find, schedulable
 from .volumes import fixed_volumes
@@ -37,10 +39,16 @@ from .volumes import fixed_volumes
 _log = get_logger("schedule")
 
 TASK_NAME: Final[str] = "DiskCleanUp_AutoClean"
+GUARD_TASK_NAME: Final[str] = "DiskCleanUp_DiskGuard"
 TASK_FOLDER: Final[str] = "\\"
+HKCU_RUN_SUBKEY: Final[str] = r"Software\Microsoft\Windows\CurrentVersion\Run"
 TASK_DESCRIPTION: Final[str] = (
     "Disk CleanUp automated maintenance task. Periodically cleans safe temporary "
     "caches to reclaim disk space."
+)
+GUARD_TASK_DESCRIPTION: Final[str] = (
+    "Disk CleanUp anti-0MB disk guard. Checks watched volume free space at short "
+    "intervals and runs safe emergency cleanup only when critically low."
 )
 
 
@@ -231,7 +239,13 @@ def load_config() -> ScheduleConfig:
 def save_config(config: ScheduleConfig) -> None:
     path = schedule_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config.as_dict(), indent=2), encoding="utf-8")
+    tmp = path.parent / f".schedule.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        tmp.write_text(json.dumps(config.as_dict(), indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def validate_scheduled_targets(target_ids: Sequence[str]) -> tuple[Target, ...]:
@@ -277,11 +291,16 @@ class TaskSchedulerClient:
         if sys.platform != "win32":
             raise RuntimeError("Task Scheduler COM is only available on Windows")
 
-        __import__("clr")
-        sys_mod = __import__("System")
+        try:
+            __import__("clr")
+            sys_mod = __import__("System")
+            refl_mod = __import__("System.Reflection", fromlist=["BindingFlags"])
+        except ImportError as exc:
+            raise RuntimeError(
+                "pythonnet/clr is not available; Windows Task Scheduler COM cannot be used"
+            ) from exc
         Activator = sys_mod.Activator
         Type = sys_mod.Type
-        refl_mod = __import__("System.Reflection", fromlist=["BindingFlags"])
         bf = refl_mod.BindingFlags
         self._BindingFlags = bf
         service_type = Type.GetTypeFromProgID("Schedule.Service")
@@ -374,12 +393,18 @@ class TaskSchedulerClient:
                 mask = 2  # Monday default
             trig.GetType().InvokeMember("DaysOfWeek", bf.SetProperty, None, trig, [mask])
         else:
-            # Default or Daily / Threshold: TASK_TRIGGER_DAILY = 2
+            # Daily or Threshold: TASK_TRIGGER_DAILY = 2
             trig = triggers.GetType().InvokeMember("Create", bf.InvokeMethod, None, triggers, [2])
             trig.GetType().InvokeMember(
                 "StartBoundary", bf.SetProperty, None, trig, [start_boundary]
             )
             trig.GetType().InvokeMember("DaysInterval", bf.SetProperty, None, trig, [1])
+            if config.frequency == Frequency.THRESHOLD.value:
+                # Poll every 30 minutes across the day so threshold mode actually
+                # catches sudden low-disk spikes instead of waiting until tomorrow.
+                rep = trig.GetType().InvokeMember("Repetition", bf.GetProperty, None, trig, None)
+                rep.GetType().InvokeMember("Interval", bf.SetProperty, None, rep, ["PT30M"])
+                rep.GetType().InvokeMember("Duration", bf.SetProperty, None, rep, ["P1D"])
 
         # Action: execute adc with --headless
         actions = task_def.GetType().InvokeMember(
@@ -418,6 +443,15 @@ class TaskSchedulerClient:
             "StartWhenAvailable", bf.SetProperty, None, settings, [True]
         )
 
+        # Principal: run with current interactive user token at lowest privilege (LUA = 0)
+        # so standard non-Admin users do not require elevation when Task Scheduler permits LUA.
+        with contextlib.suppress(Exception):
+            principal = task_def.GetType().InvokeMember(
+                "Principal", bf.GetProperty, None, task_def, None
+            )
+            principal.GetType().InvokeMember("LogonType", bf.SetProperty, None, principal, [3])
+            principal.GetType().InvokeMember("RunLevel", bf.SetProperty, None, principal, [0])
+
         # Register: TASK_CREATE_OR_UPDATE = 6, TASK_LOGON_INTERACTIVE_TOKEN = 3
         return self._root_folder.GetType().InvokeMember(
             "RegisterTaskDefinition",
@@ -426,6 +460,183 @@ class TaskSchedulerClient:
             self._root_folder,
             [name, task_def, 6, None, None, 3, None],
         )
+
+    def register_guard_task(
+        self,
+        interval_min: int = 15,
+        name: str = GUARD_TASK_NAME,
+    ) -> Any:
+        """Register repeating Disk Guard task (--guard-once) to prevent 0 MB choke."""
+        self.connect()
+        bf = self._BindingFlags
+        clamped = max(5, min(180, int(interval_min)))
+
+        task_def = self._service.GetType().InvokeMember(
+            "NewTask", bf.InvokeMethod, None, self._service, [0]
+        )
+        reg_info = task_def.GetType().InvokeMember(
+            "RegistrationInfo", bf.GetProperty, None, task_def, None
+        )
+        reg_info.GetType().InvokeMember(
+            "Description", bf.SetProperty, None, reg_info, [GUARD_TASK_DESCRIPTION]
+        )
+        reg_info.GetType().InvokeMember(
+            "Author", bf.SetProperty, None, reg_info, ["Disk CleanUp"]
+        )
+
+        triggers = task_def.GetType().InvokeMember(
+            "Triggers", bf.GetProperty, None, task_def, None
+        )
+        start_boundary = (datetime.now() + timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%S")
+        # TASK_TRIGGER_DAILY = 2 with indefinite-day repetition every N minutes
+        trig = triggers.GetType().InvokeMember("Create", bf.InvokeMethod, None, triggers, [2])
+        trig.GetType().InvokeMember(
+            "StartBoundary", bf.SetProperty, None, trig, [start_boundary]
+        )
+        trig.GetType().InvokeMember("DaysInterval", bf.SetProperty, None, trig, [1])
+        rep = trig.GetType().InvokeMember("Repetition", bf.GetProperty, None, trig, None)
+        rep.GetType().InvokeMember("Interval", bf.SetProperty, None, rep, [f"PT{clamped}M"])
+        rep.GetType().InvokeMember("Duration", bf.SetProperty, None, rep, ["P1D"])
+
+        actions = task_def.GetType().InvokeMember(
+            "Actions", bf.GetProperty, None, task_def, None
+        )
+        exec_action = actions.GetType().InvokeMember(
+            "Create", bf.InvokeMethod, None, actions, [0]
+        )
+        exe_path, args = _build_guard_command()
+        exec_action.GetType().InvokeMember("Path", bf.SetProperty, None, exec_action, [exe_path])
+        exec_action.GetType().InvokeMember("Arguments", bf.SetProperty, None, exec_action, [args])
+        exec_action.GetType().InvokeMember(
+            "WorkingDirectory", bf.SetProperty, None, exec_action, [str(install_dir())]
+        )
+
+        settings = task_def.GetType().InvokeMember(
+            "Settings", bf.GetProperty, None, task_def, None
+        )
+        settings.GetType().InvokeMember(
+            "DisallowStartIfOnBatteries", bf.SetProperty, None, settings, [False]
+        )
+        settings.GetType().InvokeMember(
+            "StopIfGoingOnBatteries", bf.SetProperty, None, settings, [False]
+        )
+        settings.GetType().InvokeMember(
+            "ExecutionTimeLimit", bf.SetProperty, None, settings, ["PT30M"]
+        )
+        settings.GetType().InvokeMember(
+            "AllowDemandStart", bf.SetProperty, None, settings, [True]
+        )
+        settings.GetType().InvokeMember(
+            "StartWhenAvailable", bf.SetProperty, None, settings, [True]
+        )
+        # TASK_INSTANCES_IGNORE_NEW = 2: avoid stacking overlapping guard runs
+        settings.GetType().InvokeMember(
+            "MultipleInstances", bf.SetProperty, None, settings, [2]
+        )
+
+        # Principal: interactive token + least privilege (TASK_RUNLEVEL_LUA = 0)
+        with contextlib.suppress(Exception):
+            principal = task_def.GetType().InvokeMember(
+                "Principal", bf.GetProperty, None, task_def, None
+            )
+            principal.GetType().InvokeMember("LogonType", bf.SetProperty, None, principal, [3])
+            principal.GetType().InvokeMember("RunLevel", bf.SetProperty, None, principal, [0])
+
+        return self._root_folder.GetType().InvokeMember(
+            "RegisterTaskDefinition",
+            bf.InvokeMethod,
+            None,
+            self._root_folder,
+            [name, task_def, 6, None, None, 3, None],
+        )
+
+
+def _data_dir_arg_fragment() -> str:
+    raw = os.environ.get("ADC_DATA_DIR", "").strip()
+    if not raw:
+        return ""
+    resolved = os.path.abspath(raw).replace('"', "")
+    # Avoid trailing backslash escaping the closing quote in Windows CommandLineToArgvW.
+    if resolved.endswith("\\"):
+        resolved = f"{resolved}."
+    return f' --data-dir "{resolved}"'
+
+
+def _build_guard_command() -> tuple[str, str]:
+    """Construct (executable_path, arguments) for the anti-0MB guard task."""
+    data_arg = _data_dir_arg_fragment()
+    if getattr(sys, "frozen", False):
+        return str(Path(sys.executable).resolve()), f"--guard-once{data_arg}"
+    return sys.executable, f"-m adc --guard-once{data_arg}"
+
+
+def _build_guard_daemon_command() -> str:
+    """Construct command line for per-user HKCU Run non-Admin Disk Guard daemon."""
+    data_arg = _data_dir_arg_fragment()
+    if getattr(sys, "frozen", False):
+        exe = str(Path(sys.executable).resolve())
+        return f'"{exe}" --guard-daemon{data_arg}'
+    py_exe = Path(sys.executable)
+    pythonw = py_exe.with_name("pythonw.exe")
+    chosen = str(pythonw) if pythonw.is_file() else str(py_exe)
+    return f'"{chosen}" -m adc --guard-daemon{data_arg}'
+
+
+def _get_hkcu_guard_run(
+    name: str = GUARD_TASK_NAME,
+    *,
+    subkey: str = HKCU_RUN_SUBKEY,
+) -> str | None:
+    """Read the non-Admin per-user HKCU Startup Run command for Disk Guard, if present."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ) as key:
+            val, _kind = winreg.QueryValueEx(key, name)
+            return val if isinstance(val, str) and val.strip() else None
+    except OSError:
+        return None
+
+
+def _set_hkcu_guard_run(
+    name: str = GUARD_TASK_NAME,
+    *,
+    subkey: str = HKCU_RUN_SUBKEY,
+) -> str:
+    """Register non-Admin per-user HKCU Startup Run persistence for Disk Guard."""
+    if sys.platform != "win32":
+        raise RuntimeError("HKCU Run persistence is only available on Windows")
+    import winreg
+
+    cmd = _build_guard_daemon_command()
+    with winreg.CreateKeyEx(
+        winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE
+    ) as key:
+        winreg.SetValueEx(key, name, 0, winreg.REG_SZ, cmd)
+    return cmd
+
+
+def _delete_hkcu_guard_run(
+    name: str = GUARD_TASK_NAME,
+    *,
+    subkey: str = HKCU_RUN_SUBKEY,
+) -> bool:
+    """Remove the non-Admin per-user HKCU Startup Run entry for Disk Guard."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, name)
+            return True
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        _log.debug("Could not delete HKCU Run value %s: %s", name, exc)
+        return False
 
 
 def _build_execution_command(config: ScheduleConfig) -> tuple[str, str]:
@@ -437,12 +648,13 @@ def _build_execution_command(config: ScheduleConfig) -> tuple[str, str]:
     if config.targets:
         args_list.append(f"--targets={','.join(config.targets)}")
 
+    data_arg = _data_dir_arg_fragment()
     if getattr(sys, "frozen", False):
         exe_path = str(Path(sys.executable).resolve())
-        return exe_path, " ".join(args_list)
+        return exe_path, f"{' '.join(args_list)}{data_arg}"
 
     # In development mode, invoke python -m adc
-    return sys.executable, f"-m adc {' '.join(args_list)}"
+    return sys.executable, f"-m adc {' '.join(args_list)}{data_arg}"
 
 
 # Singleton COM client for process lifetime
@@ -591,9 +803,12 @@ def delete_schedule() -> ScheduleStatus:
 def run_schedule_now() -> bool:
     """Trigger the scheduled task immediately."""
     if sys.platform == "win32":
-        client = get_client()
-        if client.run_task(TASK_NAME):
-            return True
+        try:
+            client = get_client()
+            if client.run_task(TASK_NAME):
+                return True
+        except Exception as exc:
+            _log.warning("Task Scheduler trigger unavailable; running headless in-process: %s", exc)
 
     # Fallback to in-process execution if task trigger not available
     config = load_config()
@@ -688,8 +903,19 @@ def run_headless(
     job = new_job()
 
     report_data = run_clean(plan, job, write=True)
-    reclaimed = report_data.get("reclaimed_bytes", 0)
-    files = report_data.get("files_deleted", 0)
+    if "reclaimed_total" in report_data:
+        reclaimed = int(report_data.get("reclaimed_total", 0) or 0)
+    else:
+        reclaimed = int(report_data.get("reclaimed_bytes", 0) or 0)
+    per_target = report_data.get("per_target")
+    if isinstance(per_target, Mapping):
+        files = sum(
+            int(row.get("files_deleted", 0) or 0)
+            for row in per_target.values()
+            if isinstance(row, Mapping)
+        )
+    else:
+        files = int(report_data.get("files_deleted", 0) or 0)
 
     _log.info("Unattended cleanup complete: reclaimed %d bytes, deleted %d files", reclaimed, files)
 
@@ -704,3 +930,115 @@ def run_headless(
         show_toast(title, msg)
 
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Anti-0MB Disk Guard Task Helpers
+# ---------------------------------------------------------------------------
+
+def get_guard_task_status() -> dict[str, Any]:
+    """Query OS persistence for Disk Guard (Task Scheduler COM or non-Admin HKCU Run)."""
+    info: dict[str, Any] = {
+        "installed": False,
+        "task_name": GUARD_TASK_NAME,
+        "backend": "none",
+        "state": "not_configured",
+        "last_run_time": None,
+        "next_run_time": None,
+        "command": None,
+        "error": None,
+    }
+    if sys.platform != "win32":
+        return info
+
+    com_error: str | None = None
+    try:
+        client = get_client()
+        task = client.get_task(GUARD_TASK_NAME)
+        if task is not None:
+            bf = client._BindingFlags
+            raw_enabled = task.GetType().InvokeMember("Enabled", bf.GetProperty, None, task, None)
+            raw_state = task.GetType().InvokeMember("State", bf.GetProperty, None, task, None)
+            raw_last = task.GetType().InvokeMember("LastRunTime", bf.GetProperty, None, task, None)
+            raw_next = task.GetType().InvokeMember("NextRunTime", bf.GetProperty, None, task, None)
+            state_map = {1: "disabled", 2: "queued", 3: "ready", 4: "running"}
+            state_str = state_map.get(raw_state, "unknown")
+            if not raw_enabled:
+                state_str = "disabled"
+            last_str = str(raw_last) if raw_last is not None else None
+            next_str = str(raw_next) if raw_next is not None else None
+            info["installed"] = True
+            info["backend"] = "task_scheduler"
+            info["state"] = state_str
+            info["last_run_time"] = last_str if (last_str and "1999" not in last_str) else None
+            info["next_run_time"] = next_str if (next_str and "1999" not in next_str) else None
+            return info
+    except Exception as exc:
+        _log.info("Could not read guard task state via COM: %s", exc)
+        com_error = str(exc)
+
+    # Check non-Admin HKCU Startup Run fallback (--guard-daemon)
+    run_cmd = _get_hkcu_guard_run(GUARD_TASK_NAME)
+    if run_cmd:
+        info["installed"] = True
+        info["backend"] = "hkcu_run"
+        info["state"] = "ready"
+        info["command"] = run_cmd
+        info["error"] = None
+        return info
+
+    info["error"] = com_error
+    return info
+
+
+def sync_guard_task(*, enabled: bool, interval_min: int = 15) -> tuple[bool, str | None]:
+    """Register or remove OS-level Disk Guard persistence.
+
+    Tries Windows Task Scheduler COM first; when unavailable (e.g. non-Admin
+    Access Denied or missing ``pythonnet``/``clr``), automatically falls back to
+    per-user ``HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`` launching
+    the single-instance ``--guard-daemon`` without requiring UAC.
+    """
+    if sys.platform != "win32":
+        return False, None
+
+    if not enabled:
+        with contextlib.suppress(Exception):
+            get_client().delete_task(GUARD_TASK_NAME)
+        _delete_hkcu_guard_run(GUARD_TASK_NAME)
+        return False, None
+
+    try:
+        client = get_client()
+        client.register_guard_task(interval_min=interval_min, name=GUARD_TASK_NAME)
+        _delete_hkcu_guard_run(GUARD_TASK_NAME)
+        _log.info(
+            "Registered repeating guard task %s via Task Scheduler COM (every %d min)",
+            GUARD_TASK_NAME,
+            interval_min,
+        )
+        return True, None
+    except Exception as com_exc:
+        _log.info(
+            "Task Scheduler COM registration unavailable for %s (%s); "
+            "falling back to non-Admin HKCU Run persistence",
+            GUARD_TASK_NAME,
+            com_exc,
+        )
+        try:
+            cmd = _set_hkcu_guard_run(GUARD_TASK_NAME)
+            _log.info(
+                "Registered non-Admin HKCU Run Disk Guard persistence %s: %s",
+                GUARD_TASK_NAME,
+                cmd,
+            )
+            return True, None
+        except Exception as reg_exc:
+            _log.warning(
+                "Could not sync guard persistence %s via COM (%s) or HKCU Run (%s)",
+                GUARD_TASK_NAME,
+                com_exc,
+                reg_exc,
+            )
+            return False, f"{com_exc}; HKCU Run fallback failed: {reg_exc}"
+

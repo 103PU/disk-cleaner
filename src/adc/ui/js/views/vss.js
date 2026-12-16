@@ -149,13 +149,13 @@
       /* s.error is the engine's own sentence about why: no vssadmin, or the service
          refused. Shown verbatim rather than folded into a generic line. */
       return ui.emptyState({
-        icon: 'icon-info', i18n: 'vss.unsupported', body: 'vss.unsupported.body',
+        icon: 'icon-info', i18n: 'vss.unsupported',
         text: s.error ? String(s.error) : null
       });
     }
     if (!s.is_admin) {
       return ui.emptyState({
-        icon: 'icon-lock', i18n: 'vss.need_admin', body: 'vss.need_admin.body'
+        icon: 'icon-lock', i18n: 'vss.need_admin'
       });
     }
     return null;
@@ -180,7 +180,6 @@
         ui.icon(opts.danger ? 'icon-dangerous' : 'icon-shield', 'vss__groupico'),
         ui.el('span', { i18n: opts.i18n })
       ]),
-      ui.el('p', { class: 'vss__groupsub', i18n: opts.sub }),
       ui.el('div', { class: 'vss__buttons' }, opts.buttons)
     ]);
   }
@@ -199,17 +198,9 @@
   function storeCard(st) {
     var letter = st.letter || '';
     var total = totalOf(letter);
-    var copies = countCopies(letter);
     var card = ui.card({
       icon: 'icon-disk',
-      title: i18n.t('vss.store', { volume: st.volume || letter }),
-      /* Which volume the copies actually live on is what `/on=` names, and it is not
-         always the same volume -- so it is said on every card, not only when it differs.
-         The argv in the dialog carries this letter, and a user comparing the two should
-         find the same answer in both places. */
-      subText: i18n.t('vss.store.sub', {
-        volume: st.volume || letter, on: st.diff_volume || st.volume || letter
-      })
+      title: i18n.t('vss.store', { volume: st.volume || letter })
     });
     card.body.appendChild(ui.el('div', { class: 'vss__stats' }, [
       ui.stat({ i18n: 'vss.used', value: bytesText(st.used) }),
@@ -223,21 +214,9 @@
       })
     ]));
 
-    var notes = [ui.el('p', { class: 'vss__note', i18n: 'vss.approx' })];
-    if (total > 0) {
-      /* What the 10 % button would set, in bytes, before it is pressed. Without this the
-         choice is between a number and a percentage of an unstated whole. */
-      notes.push(ui.el('p', { class: 'vss__note', text: i18n.t('vss.pct_means', {
-        pct: PERCENT_10, volume: st.volume || letter,
-        size: i18n.fmtBytes(Math.floor(total / 10))
-      }) }));
-    }
-    notes.push(ui.el('p', { class: 'vss__note', text: i18n.tn('vss.copies_here', copies) }));
-    card.body.appendChild(ui.el('div', { class: 'vss__notes' }, notes));
-
     card.body.appendChild(ui.el('div', { class: 'vss__acts' }, [
       group({
-        i18n: 'vss.raise', sub: 'vss.raise.sub', buttons: [
+        i18n: 'vss.raise', buttons: [
           act('vss.set_10', 'icon-shield', 'primary', function () {
             offer(function () { return api.vssResizePreview(letter, PERCENT_10); });
           }),
@@ -247,7 +226,7 @@
         ]
       }),
       group({
-        i18n: 'vss.drop', sub: 'vss.drop.sub', danger: true, buttons: [
+        i18n: 'vss.drop', danger: true, buttons: [
           act('vss.del_oldest', 'icon-dangerous', 'danger', function () {
             offer(function () { return api.vssDeletePreview(letter, 'oldest'); });
           }),
@@ -265,16 +244,6 @@
 
   /* --- the copies ---------------------------------------------------------------- */
 
-  function countCopies(letter) {
-    var copies = state.status ? (state.status.copies || []) : [];
-    var wanted = String(letter || '').toUpperCase();
-    var n = 0;
-    for (var i = 0; i < copies.length; i += 1) {
-      if (String(copies[i].letter || '').toUpperCase() === wanted) { n += 1; }
-    }
-    return n;
-  }
-
   /*
    * Every copy on the machine, in one table under the per-volume cards. One table rather
    * than one per volume: a restore point is a date, and the interesting question about
@@ -282,10 +251,10 @@
    */
   function copiesCard() {
     var copies = state.status ? (state.status.copies || []) : [];
-    var card = ui.card({ i18n: 'vss.copies', sub: 'vss.copies.sub', icon: 'icon-history' });
+    var card = ui.card({ i18n: 'vss.copies', icon: 'icon-history' });
     if (!copies.length) {
       card.body.appendChild(ui.emptyState({
-        icon: 'icon-info', i18n: 'vss.copies.none', body: 'vss.copies.none.body'
+        icon: 'icon-info', i18n: 'vss.copies.none'
       }));
       return card;
     }
@@ -429,7 +398,7 @@
       /* vssadmin answered and listed nothing: shadow copies are off on every volume, which
          is a state the user can act on and not an error. */
       dom.body.appendChild(ui.emptyState({
-        icon: 'icon-info', i18n: 'vss.no_store', body: 'vss.no_store.body'
+        icon: 'icon-info', i18n: 'vss.no_store'
       }));
     } else {
       for (var i = 0; i < storages.length; i += 1) {
@@ -445,11 +414,7 @@
 
   function mount(host) {
     var body = ui.el('div', { class: 'vss__body' });
-    /* What the screen is for, said once at the top. A user arrives here from a row in the
-       Clean view, so the first thing on the page has to explain where they landed. */
-    var lede = ui.card({ i18n: 'vss.about', sub: 'vss.about.sub', icon: 'icon-shield' });
-    lede.body.appendChild(ui.el('p', { class: 'vss__lede', i18n: 'vss.about.body' }));
-    host.appendChild(ui.el('div', { class: 'vss' }, [lede, body]));
+    host.appendChild(ui.el('div', { class: 'vss' }, [body]));
     dom = { body: body, acts: [] };
     render();
   }

@@ -10,19 +10,22 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
+import threading
 import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Final
 
-from .fsutil import is_reparse
+from . import platform_win as win
+from .fsutil import fast_iter_files, is_reparse
 from .jobs import CancelToken
 
 HEADER_CHUNK_SIZE: Final = 4096
-HASH_CHUNK_SIZE: Final = 65536
+HASH_CHUNK_SIZE: Final = 262_144
 
 
 def _node_id() -> str:
@@ -95,17 +98,34 @@ class DuplicatesResult:
         }
 
 
-def _read_header_hash(path: str) -> bytes:
-    with open(path, "rb") as f:
-        chunk = f.read(HEADER_CHUNK_SIZE)
-        return hashlib.sha256(chunk).digest()
+def _open_path(path: str) -> str:
+    if win.IS_WINDOWS and len(path) >= 248:
+        return win.long_path(path)
+    return path
 
 
-def _compute_full_hash(path: str, token: CancelToken | None = None) -> str:
+def _read_header_hash(path: str, size: int) -> bytes:
+    """Hash first 4 KB (plus last 4 KB for files > 8 KB) to reject mismatches in O(1)."""
+    with open(_open_path(path), "rb") as f:
+        head = f.read(HEADER_CHUNK_SIZE)
+        if size > HEADER_CHUNK_SIZE * 2:
+            f.seek(size - HEADER_CHUNK_SIZE)
+            tail = f.read(HEADER_CHUNK_SIZE)
+            h = hashlib.sha256(head)
+            h.update(tail)
+            return h.digest()
+        return hashlib.sha256(head).digest()
+
+
+def _compute_full_hash(
+    path: str, token: CancelToken | None = None, deadline: float | None = None
+) -> str:
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    with open(_open_path(path), "rb") as f:
         while chunk := f.read(HASH_CHUNK_SIZE):
-            if token is not None and token.cancelled:
+            if token is not None and token.stopped:
+                return ""
+            if deadline is not None and time.monotonic() >= deadline:
                 return ""
             h.update(chunk)
     return h.hexdigest()
@@ -120,100 +140,223 @@ def find_duplicates(
     budget_s: float | None = None,
     progress_fn: Callable[[int, int, str], None] | None = None,
 ) -> DuplicatesResult:
-    """Scan root using 3-phase duplicate detection."""
+    """Scan root using 3-phase parallel Win32 + SHA-256 duplicate detection."""
     t0 = time.monotonic()
+    deadline = None if budget_s is None else t0 + budget_s
     abs_root = os.path.abspath(root)
     result = DuplicatesResult(root=abs_root)
 
-    # Phase 1: Size grouping
+    if token is not None and token.stopped:
+        result.truncated = True
+        result.elapsed_s = time.monotonic() - t0
+        return result
+
+    # Phase 1: Size grouping (Win32 fast traversal + top-level fan-out)
     # size -> list of (path, name, mtime)
     by_size: dict[int, list[tuple[str, str, float]]] = defaultdict(list)
-    stack: list[str] = [abs_root]
+    subdirs: list[str] = []
+    progress_lock = threading.Lock()
+    shared_dirs = 1
+    shared_files = 0
+    result.scanned_dirs += 1
+    try:
+        with os.scandir(abs_root) as it:
+            for entry in it:
+                if token is not None and token.stopped:
+                    result.truncated = True
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    result.truncated = True
+                    break
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                attrs = getattr(st, "st_file_attributes", 0)
+                if is_reparse(entry, attrs):
+                    continue
+                mode = st.st_mode
+                if stat.S_ISDIR(mode):
+                    subdirs.append(entry.path)
+                elif stat.S_ISREG(mode):
+                    result.scanned_files += 1
+                    shared_files += 1
+                    size = st.st_size
+                    if size >= min_size_bytes and size > 0:
+                        by_size[size].append((entry.path, entry.name, st.st_mtime))
+    except OSError:
+        pass
 
-    while stack:
-        if token is not None and token.cancelled:
-            result.truncated = True
-            break
-        if budget_s is not None and (time.monotonic() - t0) >= budget_s:
-            result.truncated = True
-            break
+    def _walk_sub(sub_root: str) -> tuple[dict[int, list[tuple[str, str, float]]], int, int, bool]:
+        nonlocal shared_dirs, shared_files
+        local_map: dict[int, list[tuple[str, str, float]]] = defaultdict(list)
+        local_files = 0
+        local_dirs = 0
+        last_reported_files = 0
 
-        current_dir = stack.pop()
-        result.scanned_dirs += 1
+        def _on_dir(count: int, cur_dir: str) -> None:
+            nonlocal local_dirs, last_reported_files, shared_dirs, shared_files
+            delta_d = count - local_dirs
+            local_dirs = count
+            if progress_fn is not None and (count % 64 == 0):
+                delta_f = local_files - last_reported_files
+                last_reported_files = local_files
+                with progress_lock:
+                    shared_dirs += delta_d
+                    shared_files += delta_f
+                    progress_fn(shared_dirs, shared_files, cur_dir)
+            elif delta_d:
+                with progress_lock:
+                    shared_dirs += delta_d
 
-        if progress_fn is not None and (result.scanned_dirs % 64 == 0):
-            progress_fn(result.scanned_dirs, result.scanned_files, current_dir)
+        for name, path, size, _attrs, mtime in fast_iter_files(
+            sub_root,
+            cancel=token,
+            deadline=deadline,
+            on_dir=_on_dir,
+        ):
+            local_files += 1
+            if size >= min_size_bytes and size > 0:
+                local_map[size].append((path, name, mtime))
+        trunc = (token is not None and token.stopped) or (
+            deadline is not None and time.monotonic() >= deadline
+        )
+        return local_map, local_files, local_dirs, trunc
 
-        try:
-            with os.scandir(current_dir) as it:
-                for entry in it:
-                    if token is not None and token.cancelled:
+    if subdirs and not result.truncated:
+        if len(subdirs) == 1:
+            lmap, lf, ld, ltrunc = _walk_sub(subdirs[0])
+            for sz, entries in lmap.items():
+                by_size[sz].extend(entries)
+            result.scanned_files += lf
+            result.scanned_dirs += ld
+            result.truncated = result.truncated or ltrunc
+        else:
+            workers = min(4, max(2, os.cpu_count() or 2), len(subdirs))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="adc-dup") as ex:
+                futs = [ex.submit(_walk_sub, d) for d in subdirs]
+                for fut in as_completed(futs):
+                    lmap, lf, ld, ltrunc = fut.result()
+                    for sz, entries in lmap.items():
+                        by_size[sz].extend(entries)
+                    result.scanned_files += lf
+                    result.scanned_dirs += ld
+                    if ltrunc:
                         result.truncated = True
-                        break
-
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                        attrs = getattr(st, "st_file_attributes", 0)
-                        if is_reparse(entry, attrs):
-                            continue
-
-                        if entry.is_dir(follow_symlinks=False):
-                            stack.append(entry.path)
-                        elif entry.is_file(follow_symlinks=False):
-                            result.scanned_files += 1
-                            size = st.st_size
-                            if size >= min_size_bytes and size > 0:
-                                by_size[size].append((entry.path, entry.name, st.st_mtime))
-                    except (OSError, PermissionError):
-                        continue
-        except (OSError, PermissionError):
-            continue
 
     # Discard non-colliding sizes
-    candidate_size_groups = [files for size, files in by_size.items() if len(files) >= 2]
+    size_candidates: list[tuple[int, str, str, float]] = [
+        (size, path, name, mtime)
+        for size, files in by_size.items()
+        if len(files) >= 2
+        for path, name, mtime in files
+    ]
 
-    # Phase 2: Header hash
-    # (size, header_hash) -> list of (path, name, mtime)
+    # Phase 2: Head+tail 4 KB fingerprint (parallelized; OpenSSL SHA-256 releases GIL)
     by_header: dict[tuple[int, bytes], list[tuple[str, str, float]]] = defaultdict(list)
-    for file_list in candidate_size_groups:
-        if token is not None and token.cancelled:
-            result.truncated = True
-            break
-        if budget_s is not None and (time.monotonic() - t0) >= budget_s:
-            result.truncated = True
-            break
 
-        for path, name, mtime in file_list:
-            try:
-                st_size = Path(path).stat().st_size
-                h_digest = _read_header_hash(path)
-                by_header[(st_size, h_digest)].append((path, name, mtime))
-            except (OSError, PermissionError):
-                continue
+    def _hdr_task(item: tuple[int, str, str, float]) -> tuple[int, bytes, str, str, float] | None:
+        if token is not None and token.stopped:
+            return None
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        sz, path, name, mtime = item
+        try:
+            digest = _read_header_hash(path, sz)
+            return sz, digest, path, name, mtime
+        except OSError:
+            return None
+
+    if size_candidates and not result.truncated:
+        if len(size_candidates) <= 4:
+            for item in size_candidates:
+                if (token is not None and token.stopped) or (
+                    deadline is not None and time.monotonic() >= deadline
+                ):
+                    result.truncated = True
+                    break
+                out = _hdr_task(item)
+                if out is not None:
+                    sz, digest, path, name, mtime = out
+                    by_header[(sz, digest)].append((path, name, mtime))
+        else:
+            workers = min(4, max(2, os.cpu_count() or 2))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="adc-hdr") as ex:
+                hfuts = [ex.submit(_hdr_task, item) for item in size_candidates]
+                for hfut in as_completed(hfuts):
+                    if (token is not None and token.stopped) or (
+                        deadline is not None and time.monotonic() >= deadline
+                    ):
+                        result.truncated = True
+                        for h_pend in hfuts:
+                            h_pend.cancel()
+                        break
+                    hdr_out = hfut.result()
+                    if hdr_out is not None:
+                        sz, digest, path, name, mtime = hdr_out
+                        by_header[(sz, digest)].append((path, name, mtime))
+        if (token is not None and token.stopped) or (
+            deadline is not None and time.monotonic() >= deadline
+        ):
+            result.truncated = True
 
     # Discard non-colliding header groups
-    candidate_header_groups = [files for key, files in by_header.items() if len(files) >= 2]
+    header_candidates: list[tuple[int, str, str, float]] = [
+        (sz, path, name, mtime)
+        for (sz, _hdr), files in by_header.items()
+        if len(files) >= 2
+        for path, name, mtime in files
+    ]
 
-    # Phase 3: Full SHA-256 hash
-    # (size, full_hash) -> list of (path, name, mtime)
+    # Phase 3: Full streaming SHA-256 hash (parallelized across 4 threads)
     by_full_hash: dict[tuple[int, str], list[tuple[str, str, float]]] = defaultdict(list)
-    for file_list in candidate_header_groups:
-        if token is not None and token.cancelled:
-            result.truncated = True
-            break
-        if budget_s is not None and (time.monotonic() - t0) >= budget_s:
-            result.truncated = True
-            break
 
-        for path, name, mtime in file_list:
-            try:
-                full_h = _compute_full_hash(path, token)
-                if not full_h:
-                    continue
-                size = Path(path).stat().st_size
-                by_full_hash[(size, full_h)].append((path, name, mtime))
-            except (OSError, PermissionError):
-                continue
+    def _full_task(item: tuple[int, str, str, float]) -> tuple[int, str, str, str, float] | None:
+        if token is not None and token.stopped:
+            return None
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        sz, path, name, mtime = item
+        try:
+            full_h = _compute_full_hash(path, token, deadline)
+            if not full_h:
+                return None
+            return sz, full_h, path, name, mtime
+        except OSError:
+            return None
+
+    if header_candidates and not result.truncated:
+        if len(header_candidates) <= 4:
+            for item in header_candidates:
+                if (token is not None and token.stopped) or (
+                    deadline is not None and time.monotonic() >= deadline
+                ):
+                    result.truncated = True
+                    break
+                out_f = _full_task(item)
+                if out_f is not None:
+                    sz, fh, path, name, mtime = out_f
+                    by_full_hash[(sz, fh)].append((path, name, mtime))
+        else:
+            workers = min(4, max(2, os.cpu_count() or 2))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="adc-sha") as ex:
+                sfuts = [ex.submit(_full_task, item) for item in header_candidates]
+                for sfut in as_completed(sfuts):
+                    if (token is not None and token.stopped) or (
+                        deadline is not None and time.monotonic() >= deadline
+                    ):
+                        result.truncated = True
+                        for s_pend in sfuts:
+                            s_pend.cancel()
+                        break
+                    sha_out = sfut.result()
+                    if sha_out is not None:
+                        sz, fh, path, name, mtime = sha_out
+                        by_full_hash[(sz, fh)].append((path, name, mtime))
+        if (token is not None and token.stopped) or (
+            deadline is not None and time.monotonic() >= deadline
+        ):
+            result.truncated = True
 
     # Build DuplicateGroups
     groups: list[DuplicateGroup] = []

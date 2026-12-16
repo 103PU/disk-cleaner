@@ -45,11 +45,6 @@
   /* Three rows. This is a summary, and the History view is one click away. */
   var HISTORY_LIMIT = 3;
 
-  /* Tint thresholds for the usage bar, in percent used. Colour is the only thing they
-     change: the figures beside the bar say the same thing in words and numbers. */
-  var GAUGE_WARN = 75;
-  var GAUGE_CRITICAL = 90;
-
   /* Report states this view knows how to label, with the tone and the icon that go with
      each. Anything else falls back to state.unknown rather than printing an engine
      identifier at the user. */
@@ -72,6 +67,7 @@
   var runs = null;
   var runsError = null;
   var runsSeq = 0;
+  var guardState = null;
 
   var jobId = null;        /* survives leave(): the job runs on without us watching it */
   var watcher = null;      /* null whenever this page is not polling */
@@ -140,73 +136,6 @@
     return ui.el('div', { class: 'cal-strip' }, dayNodes);
   }
 
-  /* Storage goal progress items with status bars. */
-  function createGoalItem(nameKey, subText, pct, fillClass) {
-    var fill = ui.el('div', { class: fillClass });
-    fill.style.width = pct + '%';
-    return ui.el('div', { class: 'goal-item' }, [
-      ui.el('div', { class: 'goal-item__header' }, [
-        ui.el('div', { class: 'goal-item__title-group' }, [
-          ui.el('span', { class: 'goal-item__name', i18n: nameKey }),
-          ui.el('span', { class: 'goal-item__sub', text: subText })
-        ]),
-        ui.el('span', { class: 'goal-item__pct', text: pct + '%' })
-      ]),
-      ui.el('div', { class: 'goal-item__track' }, [fill])
-    ]);
-  }
-
-  function createGoalsList() {
-    return ui.el('div', { class: 'goal-list' }, [
-      createGoalItem('overview.goals.c_free', '85 GB / 120 GB', 71, 'goal-item__fill goal-item__fill--cyan'),
-      createGoalItem('overview.goals.temp_clean', '14.2 GB', 92, 'goal-item__fill goal-item__fill--amber'),
-      createGoalItem('overview.goals.cache_clean', '8.6 GB', 45, 'goal-item__fill goal-item__fill--green')
-    ]);
-  }
-
-  function createFab() {
-    return ui.el('button', {
-      class: 'fab',
-      type: 'button',
-      attrs: { 'aria-label': i18n.t('overview.action.quick_scan') },
-      on: { click: startScan }
-    }, [
-      ui.icon('icon-brand', 'fab__icon')
-    ]);
-  }
-
-  function diskMiniTile(vol) {
-    var used = pctUsed(vol);
-    var classes = ['disk-tile__bar-fill'];
-    if (used >= GAUGE_CRITICAL) { classes.push('disk-tile__bar-fill--danger'); }
-    else if (used >= GAUGE_WARN) { classes.push('disk-tile__bar-fill--warn'); }
-    var fill = ui.el('div', { class: classes.join(' ') });
-    fill.style.width = used + '%';
-
-    var freeText = i18n.fmtBytes(vol.free) + ' / ' + i18n.fmtBytes(vol.total);
-
-    return ui.el('div', { class: 'disk-tile' }, [
-      ui.el('div', { class: 'disk-tile__head' }, [
-        ui.el('span', { class: 'disk-tile__letter', text: vol.display_name || vol.root || vol.letter || '' }),
-        ui.el('span', { class: 'disk-tile__type', text: vol.filesystem || '' })
-      ]),
-      ui.el('div', {
-        class: 'disk-tile__bar',
-        role: 'img',
-        attrs: {
-          'aria-label': i18n.t('overview.disk.gauge', {
-            pct: i18n.fmtPct(used),
-            free: i18n.fmtBytes(vol.free),
-            total: i18n.fmtBytes(vol.total)
-          })
-        }
-      }, [fill]),
-      ui.el('div', { class: 'disk-tile__stat' }, [
-        ui.el('span', { text: freeText })
-      ])
-    ]);
-  }
-
   /* --- 1. disks -------------------------------------------------------------- */
 
   /* How full the volume is, in percent. free_pct arrives from the engine already scaled
@@ -218,50 +147,20 @@
   }
 
   /*
-   * The usage bar. Two things about it are acceptance rows rather than taste:
-   *
-   *   The width is assigned through the CSSOM -- node.style.width. The CSP carries no
-   *   unsafe-inline, which blocks a style attribute written onto the element at run time
-   *   while leaving the property form working, so this is the only route a computed
-   *   geometry has to the page.
-   *
-   *   role="img" plus an aria-label holding the real figures. A bar with no text is
-   *   nothing at all to a screen reader. The label is built with i18n.t vars rather than
-   *   data-i18n-attr because the numbers are part of the sentence, and a re-read of the
-   *   key would drop them -- which is one of the things relang() rebuilds these cards for.
-   */
-  function gauge(vol) {
-    var used = pctUsed(vol);
-    var fill = ui.el('div', { class: 'gauge__fill' });
-    fill.style.width = used + '%';
-    var classes = 'gauge';
-    if (used >= GAUGE_CRITICAL) { classes += ' gauge--critical'; }
-    else if (used >= GAUGE_WARN) { classes += ' gauge--warn'; }
-    return ui.el('div', {
-      class: classes,
-      role: 'img',
-      attrs: {
-        'aria-label': i18n.t('overview.disk.gauge', {
-          pct: i18n.fmtPct(used),
-          free: i18n.fmtBytes(vol.free),
-          total: i18n.fmtBytes(vol.total)
-        })
-      }
-    }, [fill]);
-  }
-
-  /*
-   * One card per volume. display_name and filesystem are free text off the disk -- a
-   * volume label can contain anything a user typed into Explorer -- so they go in through
-   * title/subText and never through an i18n key.
+   * One flat tile per volume inside the Volumes card (no nested card-in-card).
    */
   function diskCard(vol) {
     var used = pctUsed(vol);
-    var c = ui.card({
-      icon: 'icon-disk',
-      title: vol.display_name || vol.root || vol.letter || '',
-      subText: vol.filesystem || ''
-    });
+    var head = ui.el('div', { class: 'ov__disk-head' }, [
+      ui.el('span', {
+        class: 'ov__disk-title',
+        text: vol.display_name || vol.root || vol.letter || ''
+      }),
+      vol.filesystem ? ui.tag({ text: vol.filesystem }) : null,
+      vol.is_ntfs === false
+        ? ui.tag({ tone: 'warn', icon: 'icon-caution', i18n: 'overview.disk.not_ntfs' })
+        : null
+    ]);
     var dGauge = ui.donutGauge({
       pct: used,
       label: vol.letter || '',
@@ -272,7 +171,6 @@
       })
     });
     var infoCol = ui.el('div', { class: 'ov__disk-info' }, [
-      gauge(vol),
       ui.el('div', { class: 'ov__disk-figs' }, [
         ui.stat({ value: i18n.fmtBytes(vol.free), i18n: 'overview.disk.free' }),
         ui.el('div', { class: 'ov__metas' }, [
@@ -283,15 +181,7 @@
       ])
     ]);
     var row = ui.el('div', { class: 'ov__disk-row' }, [dGauge, infoCol]);
-    ui.append(c.body, [
-      row,
-      vol.is_ntfs === false
-        ? ui.el('div', { class: 'ov__disk-tags' }, [
-          ui.tag({ tone: 'warn', icon: 'icon-caution', i18n: 'overview.disk.not_ntfs' })
-        ])
-        : null
-    ]);
-    return c;
+    return ui.el('div', { class: 'ov__disk-item' }, [head, row]);
   }
 
   function renderDisks() {
@@ -316,13 +206,8 @@
       dom.disks.appendChild(ui.emptyState({ icon: 'icon-disk', i18n: 'overview.disks.empty' }));
       return;
     }
-    var miniGrid = ui.el('div', { class: 'disk-grid' });
     for (var i = 0; i < vols.length; i += 1) {
-      miniGrid.appendChild(diskMiniTile(vols[i]));
-    }
-    dom.disks.appendChild(miniGrid);
-    for (var j = 0; j < vols.length; j += 1) {
-      dom.disks.appendChild(diskCard(vols[j]));
+      dom.disks.appendChild(diskCard(vols[i]));
     }
   }
 
@@ -595,7 +480,7 @@
     if (!runs) { return; }
     if (!runs.length) {
       dom.last.appendChild(ui.emptyState({
-        icon: 'icon-history', i18n: 'overview.last.empty', body: 'overview.last.empty.body'
+        icon: 'icon-history', i18n: 'overview.last.empty'
       }));
       return;
     }
@@ -647,9 +532,75 @@
     });
   }
 
+  function renderGuardAlert() {
+    if (!dom || !dom.guardAlert) { return; }
+    ui.clear(dom.guardAlert);
+    var gs = guardState;
+    if (!gs || (gs.overall !== 'critical' && gs.overall !== 'warning')) {
+      dom.guardAlert.hidden = true;
+      return;
+    }
+    var low = (gs.pressures || []).filter(function (p) {
+      return p.status === 'critical' || p.status === 'warning';
+    });
+    if (!low.length) {
+      dom.guardAlert.hidden = true;
+      return;
+    }
+    var letters = low.map(function (p) { return p.letter + ':'; }).join(', ');
+    var minFree = low.reduce(function (m, p) {
+      return p.free_bytes < m ? p.free_bytes : m;
+    }, low[0].free_bytes);
+    var isCrit = gs.overall === 'critical';
+    dom.guardAlert.hidden = false;
+    dom.guardAlert.className = isCrit ? 'ov__guard-alert ov__guard-alert--critical' : 'ov__guard-alert';
+    ui.append(dom.guardAlert, [
+      ui.icon(isCrit ? 'icon-dangerous' : 'icon-caution', 'sched__notice-ico'),
+      ui.el('p', {
+        class: 'ov__guard-text',
+        text: i18n.t(isCrit ? 'overview.guard.critical' : 'overview.guard.warning', {
+          vols: letters,
+          free: i18n.fmtBytes(minFree)
+        })
+      }),
+      ui.el('div', { class: 'ov__guard-acts' }, [
+        ui.btn({
+          i18n: 'overview.guard.open_agents',
+          icon: 'icon-search',
+          variant: 'primary',
+          size: 'sm',
+          on: {
+            click: function () {
+              app().go('explorer');
+              if (views.explorer && typeof views.explorer.openAgentsTab === 'function') {
+                views.explorer.openAgentsTab();
+              }
+            }
+          }
+        }),
+        ui.btn({
+          i18n: 'overview.guard.open_guard',
+          icon: 'icon-shield',
+          variant: 'ghost',
+          size: 'sm',
+          on: { click: function () { app().go('schedule'); } }
+        })
+      ])
+    ]);
+    i18n.apply(dom.guardAlert);
+  }
+
+  function loadGuard() {
+    api.guardStatus().then(function (res) {
+      guardState = res && res.status ? res.status : null;
+      renderGuardAlert();
+    }, function () {});
+  }
+
   function refreshAll() {
     loadVolumes(true);
     loadRuns();
+    loadGuard();
   }
 
   /* --- lifecycle ------------------------------------------------------------- */
@@ -679,7 +630,7 @@
     dom.results = ui.el('div', { class: 'ov__results', attrs: { 'aria-live': 'polite' } });
 
     var disksCard = ui.card({
-      class: 'bento-col-8 card--tilted',
+      class: 'bento-col-8',
       icon: 'icon-disk',
       i18n: 'overview.disks.title'
     });
@@ -694,10 +645,9 @@
     dom.radar = ui.el('span', { class: 'radar-pulse' });
     dom.radar.hidden = true;
     var scanCard = ui.card({
-      class: 'bento-col-4 card--tilted',
+      class: 'bento-col-4',
       icon: 'icon-clean',
-      i18n: 'overview.scan.title',
-      sub: 'overview.scan.sub'
+      i18n: 'overview.scan.title'
     });
     ui.append(scanCard.body, [
       ui.el('div', { class: 'ov__scan-actions' }, [dom.start, dom.stop, dom.radar]),
@@ -705,25 +655,16 @@
       dom.results
     ]);
 
-    var goalsCard = ui.card({
-      class: 'bento-col-6 card--tilted',
-      icon: 'icon-safe',
-      i18n: 'overview.goals.title'
-    });
-    goalsCard.body.appendChild(createGoalsList());
-
     dom.last = ui.el('div', { class: 'ov__last' });
     dom.calContainer = ui.el('div');
     dom.calContainer.appendChild(createCalendarStrip());
 
     var activityCard = ui.card({
-      class: 'bento-col-6 card--tilted',
+      class: 'bento-col-12',
       icon: 'icon-history',
-      i18n: 'overview.last.title',
-      sub: 'overview.last.sub'
+      i18n: 'overview.last.title'
     });
     ui.append(activityCard.body, [
-      ui.el('h3', { class: 'card__sub', i18n: 'overview.cal.title' }),
       dom.calContainer,
       dom.last
     ]);
@@ -731,19 +672,19 @@
     var actionsBar = ui.el('div', { class: 'ov__toolbar' }, [
       ui.el('div', { class: 'ov__actions' }, [
         ui.btn({
-          i18n: 'overview.action.quick_scan', icon: 'icon-search', class: 'btn--pill', variant: 'primary',
+          i18n: 'overview.action.quick_scan', icon: 'icon-search', size: 'sm', variant: 'primary',
           on: { click: startScan }
         }),
         ui.btn({
-          i18n: 'overview.action.clean_now', icon: 'icon-clean', class: 'btn--pill btn--pill-outline', variant: 'ghost',
+          i18n: 'overview.action.clean_now', icon: 'icon-clean', size: 'sm', variant: 'ghost',
           on: { click: function () { app().go('clean'); } }
         }),
         ui.btn({
-          i18n: 'overview.action.schedule', icon: 'icon-history', class: 'btn--pill btn--pill-outline', variant: 'ghost',
+          i18n: 'overview.action.schedule', icon: 'icon-history', size: 'sm', variant: 'ghost',
           on: { click: function () { app().go('schedule'); } }
         }),
         ui.btn({
-          i18n: 'overview.action.explorer', icon: 'icon-folder', class: 'btn--pill btn--pill-outline', variant: 'ghost',
+          i18n: 'overview.action.explorer', icon: 'icon-folder', size: 'sm', variant: 'ghost',
           on: { click: function () { app().go('explorer'); } }
         })
       ])
@@ -752,19 +693,22 @@
     var bento = ui.el('div', { class: 'bento-grid' }, [
       disksCard,
       scanCard,
-      goalsCard,
       activityCard
     ]);
 
+    dom.guardAlert = ui.el('div', { class: 'ov__guard-alert' });
+    dom.guardAlert.hidden = true;
+
     host.appendChild(ui.el('div', { class: 'ov' }, [
       actionsBar,
-      bento,
-      createFab()
+      dom.guardAlert,
+      bento
     ]));
 
     /* Repaint whatever an earlier visit already fetched. On a first mount these are all
        null and the sections stay blank until the reads from enter() land. */
     renderDisks();
+    renderGuardAlert();
     renderResults();
     renderRuns();
     setRunning(running);
@@ -782,6 +726,7 @@
     }
     loadVolumes(true);
     loadRuns();
+    loadGuard();
     /* A job this view started is still running in the engine after leave() stopped watching
        it, so coming back re-attaches instead of starting a second walk. */
     if (jobId && !watcher) { attach(jobId); }
@@ -813,6 +758,7 @@
       dom.calContainer.appendChild(createCalendarStrip());
     }
     renderDisks();
+    renderGuardAlert();
     renderResults();
     renderRuns();
   }

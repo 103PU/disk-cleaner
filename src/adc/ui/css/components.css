@@ -46,14 +46,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--sp-2);
+  gap: var(--sp-1);
   min-height: var(--tap);
-  padding: var(--sp-2) var(--sp-4);
+  padding: var(--sp-1) var(--sp-3);
   border: 1px solid var(--border-card);
   border-radius: var(--r-sm);
   background: var(--surface-card);
   color: var(--text-main);
-  font-size: var(--fs-md);
+  font-size: var(--fs-sm);
   font-weight: 500;
   text-align: center;
   transition: background-color var(--dur-fast) var(--ease),
@@ -61,7 +61,7 @@
               color var(--dur-fast) var(--ease),
               transform var(--dur-fast) var(--ease);
 }
-.btn__ico { width: var(--fs-lg); height: var(--fs-lg); }
+.btn__ico { width: var(--fs-md); height: var(--fs-md); }
 
 .btn:hover { background: var(--surface-2); border-color: var(--text-dim); }
 .btn:active { transform: translateY(1px); background: var(--surface-3); }
@@ -87,8 +87,8 @@
 /* The one size allowed under --tap, and only inside a dense row or a toolbar
    (clean.js:222, ui.js:490) where a 36px control would set the row height. 1.75rem
    with real padding still clears the 24px AAA target-size floor. */
-.btn--sm { min-height: calc(var(--tap) - var(--sp-2)); padding: var(--sp-1) var(--sp-3); gap: var(--sp-1); font-size: var(--fs-sm); }
-.btn--sm .btn__ico { width: var(--fs-md); height: var(--fs-md); }
+.btn--sm { min-height: 1.75rem; padding: 2px var(--sp-2); gap: var(--sp-1); font-size: var(--fs-xs); }
+.btn--sm .btn__ico { width: var(--fs-sm); height: var(--fs-sm); }
 
 .btn--block { display: flex; width: 100%; }
 
@@ -96,7 +96,7 @@
    never be smaller than the visible control, so the padding goes to zero and the
    width matches the height instead of shrinking to the glyph. */
 .btn--icon { width: var(--tap); min-width: var(--tap); padding: 0; }
-.btn--sm.btn--icon { width: calc(var(--tap) - var(--sp-2)); min-width: calc(var(--tap) - var(--sp-2)); }
+.btn--sm.btn--icon { width: 1.75rem; min-width: 1.75rem; }
 
 /* Last in the block on purpose: at (0,2,0) this ties every variant's :hover and wins
    by source order, so a disabled primary button cannot light up under the pointer.
@@ -121,29 +121,24 @@
   border: 1px solid var(--panel-border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-card);
-  transition: transform var(--dur) var(--spring), box-shadow var(--dur) var(--spring), border-color var(--dur) var(--ease);
+  transition: box-shadow var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .card:hover {
   box-shadow: var(--shadow-hover);
 }
 .card__head {
   display: flex;
-  align-items: flex-start;
-  gap: var(--sp-3);
-  padding: var(--sp-4) var(--sp-5);
+  align-items: center;
+  min-height: 2.375rem;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
   border-bottom: 1px solid var(--hairline);
 }
-.card__ico { width: var(--fs-xl); height: var(--fs-xl); color: var(--primary-text); }
+.card__ico { width: var(--fs-md); height: var(--fs-md); color: var(--primary-text); }
 .card__titles { flex: 1 1 auto; min-width: 0; }
-.card__title { font-size: var(--fs-lg); font-weight: 600; line-height: 1.3; }
-/* A volume label is free text off the disk (overview.js:168) -- it can be anything, so
-   it wraps instead of widening the panel. */
-.card__sub { margin-top: var(--sp-1); color: var(--text-muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.card__title { font-size: var(--fs-md); font-weight: 600; line-height: 1.25; }
 .card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-left: auto; }
-/* One column and a gap: the vertical rhythm of every card in the app lives here, and a
-   view that wants columns re-declares grid-template-columns on its own wrapper rather
-   than fighting this rule. */
-.card__body { display: grid; gap: var(--sp-4); min-width: 0; padding: var(--sp-5); }
+.card__body { display: grid; gap: var(--sp-3); min-width: 0; padding: var(--sp-3) var(--sp-4); }
 /* --- stat tile ---------------------------------------------------------------- */
 
 /* A figure people read down a column, so nothing here may change a glyph's advance
@@ -152,16 +147,16 @@
    size, never the weight. Four tiles in a row keep one height. */
 .stat {
   display: grid;
-  gap: var(--sp-1);
+  gap: 2px;
   min-width: 0;
-  padding: var(--sp-3) var(--sp-4);
+  padding: var(--sp-2) var(--sp-3);
   background: var(--surface-1);
   border: 1px solid var(--hairline);
   border-left: 3px solid var(--hairline);
-  border-radius: var(--r-md);
+  border-radius: var(--r-sm);
 }
 .stat__value { font-size: var(--fs-num); font-weight: 600; line-height: 1.15; }
-.stat__label { color: var(--text-muted); font-size: var(--fs-sm); }
+.stat__label { color: var(--text-muted); font-size: var(--fs-xs); }
 /* The small print that stops a number from lying: the ">=" note, "not measurable",
    "Docker not running" (ui.js:216, backend size fields). --text-dim is the floor of the
    palette at 5.33:1 -- quiet, not unreadable. */
@@ -269,36 +264,20 @@
 .trow {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: start;
+  align-items: center;
   gap: var(--sp-1) var(--sp-3);
   min-height: var(--tap);
-  padding: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
   border-bottom: 1px solid var(--hairline);
   border-left: 2px solid transparent;
 }
-/* The visible box and its hit box are the same 20px. The row's real target is the
-   label, which ui.js:330 wires to this input with for/id, so the whole name is
-   clickable and the checkbox never has to be. */
-.trow__box { width: 1.15rem; height: 1.15rem; margin-top: var(--sp-1); accent-color: var(--primary); cursor: pointer; }
-.trow__main { display: grid; gap: var(--sp-1); min-width: 0; }
-.trow__name { font-size: var(--fs-base); font-weight: 600; overflow-wrap: anywhere; cursor: pointer; }
-.trow__desc {
-  color: var(--text-dim);
-  font-size: var(--fs-xs);
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 65ch;
-}
-.trow__meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); }
+.trow__box { width: 1rem; height: 1rem; accent-color: var(--primary); cursor: pointer; }
+.trow__main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-width: 0; }
+.trow__name { font-size: var(--fs-sm); font-weight: 600; overflow-wrap: anywhere; cursor: pointer; }
+.trow__meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); }
 /* Why the engine will skip this row (ui.js:334). Amber, not red: a missing permission is
    a condition, not a failure. */
-.trow__why { color: var(--warning); font-size: var(--fs-xs); }
-/* What getting a rebuildable cache back will cost in time (ui.js:338). */
-.trow__note { color: var(--text-dim); font-size: var(--fs-xs); }
+.trow__why { flex-basis: 100%; color: var(--warning); font-size: var(--fs-xs); }
 /* Figures right-aligned so the column reads as a column, whatever the name did. */
 .trow__right { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); text-align: right; }
 /* The row half of the third channel: the left rail's WIDTH and STYLE rank the tiers
@@ -351,20 +330,6 @@
   from { background-position: 0 0; }
   to { background-position: var(--sp-8) 0; }
 }
-/* --- disk gauge --------------------------------------------------------------- */
-
-/*
- * Only the fill is anybody's. overview.js:144 builds the track by concatenating
- * `'gauge'` with a tier suffix into one string, which the class partition does not see,
- * so `.gauge`, `.gauge--warn` and `.gauge--critical` belong to no sheet and no sheet may
- * name them. This element therefore has to be the whole visible bar on its own: it lies
- * directly on the card ground with its width set through the CSSOM in percent
- * (overview.js:143), and min-width keeps a nearly-empty volume from rendering as
- * nothing at all. Height and radius match .bar so a volume strip and a job bar read as
- * the same object.
- */
-.gauge__fill { min-width: var(--sp-1); height: var(--sp-2); border-radius: var(--r-pill); background: var(--primary); }
-
 /* --- donut gauge -------------------------------------------------------------- */
 
 .donut-gauge {
@@ -372,8 +337,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 90px;
-  height: 90px;
+  width: 72px;
+  height: 72px;
   flex-shrink: 0;
 }
 
@@ -387,15 +352,15 @@
 .donut-gauge__track {
   fill: none;
   stroke: var(--surface-3);
-  stroke-width: 8;
+  stroke-width: 7;
 }
 
 .donut-gauge__fill {
   fill: none;
   stroke: var(--primary);
-  stroke-width: 8;
+  stroke-width: 7;
   stroke-linecap: round;
-  transition: stroke-dashoffset 0.8s cubic-bezier(0.16, 1, 0.3, 1),
+  transition: stroke-dashoffset 0.6s cubic-bezier(0.16, 1, 0.3, 1),
               stroke var(--dur-fast) var(--ease);
 }
 
@@ -599,12 +564,12 @@
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-pop);
 }
-.dialog__head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-5) var(--sp-5) var(--sp-3); }
-.dialog__ico { width: var(--fs-xl); height: var(--fs-xl); color: var(--danger-text); }
-.dialog__title { font-size: var(--fs-xl); font-weight: 600; line-height: 1.25; }
+.dialog__head { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-4) var(--sp-4) var(--sp-2); }
+.dialog__ico { width: var(--fs-lg); height: var(--fs-lg); color: var(--danger-text); }
+.dialog__title { font-size: var(--fs-lg); font-weight: 600; line-height: 1.25; }
 /* The BODY scrolls, not the dialog: the title and the two buttons must stay put when a
    clean lists forty dangerous targets (clean.js:787). */
-.dialog__body { display: grid; gap: var(--sp-3); min-height: 0; overflow-y: auto; padding: 0 var(--sp-5); }
+.dialog__body { display: grid; gap: var(--sp-3); min-height: 0; overflow-y: auto; padding: 0 var(--sp-4); }
 .dialog__text { color: var(--text-muted); }
 /* What the user is actually approving (ui.js:718-722). Boxed, mono and tabular so the
    sizes line up down the list; free text, so a long path wraps instead of escaping. */
@@ -634,79 +599,53 @@
   font-family: var(--font-mono);
   font-size: var(--fs-md);
 }
-.dialog__foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); padding: var(--sp-5); }
+.dialog__foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); padding: var(--sp-4); }
 /* A dangerous confirm says so three ways: this rim, the icon, and the danger button in
    the footer -- and ui.js:737 puts the initial focus on Cancel. */
 .dialog--danger { border-color: var(--danger); }
 /* --- empty state -------------------------------------------------------------- */
 
-/* A resting state, not a failure: no red, no border, no box. A centred column at half
-   the content measure, because half of these carry a sentence rather than a label. */
 .empty {
   display: grid;
   justify-items: center;
   gap: var(--sp-2);
   max-width: calc(var(--content-max) / 2);
   margin: 0 auto;
-  padding: var(--sp-8) var(--sp-5);
+  padding: var(--sp-6) var(--sp-4);
   text-align: center;
 }
-.empty__ico { width: var(--fs-2xl); height: var(--fs-2xl); color: var(--text-dim); }
-.empty__title { font-size: var(--fs-lg); font-weight: 600; }
-.empty__body { color: var(--text-muted); }
+.empty__ico { width: var(--fs-xl); height: var(--fs-xl); color: var(--text-dim); }
+.empty__title { font-size: var(--fs-md); font-weight: 600; }
 /* Free text: a path, a view name, or a sentence the backend localised itself
    (ui.js:604). */
-.empty__detail { color: var(--text-dim); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.empty__detail { color: var(--text-dim); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .empty__action { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); margin-top: var(--sp-2); }
 
 /* --- coming soon -------------------------------------------------------------- */
 
-/* P5's honest placeholder (ui.js:619-635). The same calm as .empty, one degree more
-   deliberate: it is a statement about the roadmap, so it earns a panel and a brand
-   colour -- and it contains no disabled imitation of a control that does not exist. */
 .soon {
   display: grid;
   justify-items: center;
   gap: var(--sp-3);
   max-width: calc(var(--content-max) / 2);
   margin: 0 auto;
-  padding: var(--sp-10) var(--sp-8);
+  padding: var(--sp-8) var(--sp-6);
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-card);
   text-align: center;
 }
 .soon__ico { width: var(--fs-num); height: var(--fs-num); color: var(--primary-text); }
-.soon__title { font-size: var(--fs-xl); font-weight: 600; }
-/* The phase line is the fact the panel exists to state, so it is the one coloured
-   string in it. --primary-text, 7.29:1, because this is small text. */
+.soon__title { font-size: var(--fs-lg); font-weight: 600; }
 .soon__phase { color: var(--primary-text); font-size: var(--fs-sm); font-weight: 600; }
-.soon__body { color: var(--text-muted); }
-/* The bullets are the only left-aligned thing inside a centred panel: a list centred
-   line by line has no left edge to read down. */
 .soon__list { display: grid; gap: var(--sp-2); margin-top: var(--sp-2); text-align: start; }
 .soon__item { display: flex; align-items: baseline; gap: var(--sp-2); color: var(--text-muted); font-size: var(--fs-sm); }
 .soon__bullet { width: var(--fs-sm); height: var(--fs-sm); color: var(--primary-text); }
 /* --- form field --------------------------------------------------------------- */
 
-/*
- * Label ABOVE the control, not beside it. A two-column form would have to invent a
- * label-column width in this sheet, and the Settings labels are the longest strings in
- * the app -- "Ngan sach thoi gian cho moi muc tieu (giay)" next to a number box is
- * exactly where that column breaks. Stacked cannot break, and views.css still loads
- * after this file if one specific field ever wants a row.
- *
- * .field__control stays a plain block on purpose: settings.js:66-126 puts a bare
- * <input type="checkbox"> in here, and a grid or flex parent would stretch it into a
- * wide box. So the control keeps its intrinsic size and the help text below it gets its
- * separation from a margin instead of a gap.
- */
 .field { display: grid; gap: var(--sp-1); min-width: 0; }
 .field__label { font-size: var(--fs-sm); font-weight: 600; }
 .field__control { min-width: 0; }
-/* "0 means no budget" -- read out with the control, because settings.js:68-73 points
-   aria-describedby at this paragraph. */
-.field__help { margin-top: var(--sp-1); color: var(--text-muted); font-size: var(--fs-xs); }
 
 /* --- admin banner ------------------------------------------------------------- */
 
@@ -736,70 +675,20 @@
 .admin--ok { border-left-color: var(--success); }
 .admin--ok .admin__head { color: var(--success); }
 
-/* --- modern bento & pill additions (v2.2) -------------------------------------- */
+/* --- Bento Grid & Overview Helpers -------------------------------------------- */
 
-.btn--pill {
-  border-radius: var(--r-pill);
-  padding: var(--sp-2) var(--sp-4);
-  font-weight: 500;
-  min-height: 2.25rem;
-}
-
-.btn--pill-outline {
-  background: var(--surface-card);
-  border: 1px solid var(--border-card);
-  color: var(--text-main);
-  box-shadow: var(--shadow-sm);
-}
-.btn--pill-outline:hover {
-  background: var(--surface-2);
-  border-color: var(--primary);
-  color: var(--primary-text);
-}
-
-.btn--gradient {
-  background: var(--primary-gradient);
-  color: #ffffff;
-  border: none;
-  font-weight: 600;
-  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
-}
-.btn--gradient:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgba(99, 102, 241, 0.45);
-}
-.btn--gradient:active {
-  transform: translateY(1px);
-}
-
-.card--tilted {
-  position: relative;
-  background: var(--surface-card);
-  border: 1px solid var(--border-card);
-  border-radius: var(--r-card);
-  box-shadow: var(--shadow-card);
-  transform: translateY(0);
-  transition: transform var(--dur) var(--spring), box-shadow var(--dur) var(--spring), border-color var(--dur) var(--ease);
-}
-.card--tilted:hover {
-  transform: translateY(-3px);
-  box-shadow: var(--shadow-hover);
-  border-color: var(--primary-light);
-}
-
-/* Bento Grid System */
 .bento-grid {
   display: grid;
   grid-template-columns: repeat(12, 1fr);
-  gap: var(--sp-5);
+  gap: var(--sp-4);
   width: 100%;
 }
+.bento-col-12 { grid-column: span 12; }
 .bento-col-8 { grid-column: span 8; }
-.bento-col-6 { grid-column: span 6; }
 .bento-col-4 { grid-column: span 4; }
 
 @media (max-width: 1080px) {
-  .bento-col-8, .bento-col-6, .bento-col-4 {
+  .bento-col-8, .bento-col-4 {
     grid-column: span 12;
   }
 }
@@ -809,72 +698,13 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  margin-bottom: var(--sp-5);
 }
 .ov__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-3);
-}
-
-/* Storage Goals */
-.goal-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-4);
-}
-.goal-item {
-  display: flex;
-  flex-direction: column;
   gap: var(--sp-2);
-  padding: var(--sp-3) 0;
-  border-bottom: 1px solid var(--border-subtle);
 }
-.goal-item:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
-}
-.goal-item__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.goal-item__title-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.goal-item__name {
-  font-weight: 600;
-  font-size: var(--fs-sm);
-  color: var(--text-main);
-}
-.goal-item__sub {
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-.goal-item__pct {
-  font-weight: 700;
-  font-size: var(--fs-sm);
-  font-family: var(--font-mono);
-  color: var(--text-main);
-}
-.goal-item__track {
-  width: 100%;
-  height: 6px;
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
-  overflow: hidden;
-}
-.goal-item__fill {
-  height: 100%;
-  border-radius: var(--r-pill);
-  transition: width 0.6s var(--spring);
-}
-.goal-item__fill--cyan { background: var(--secondary); }
-.goal-item__fill--amber { background: var(--warning); }
-.goal-item__fill--green { background: var(--success); }
 
 /* Weekly Maintenance Calendar Strip */
 .cal-strip {
@@ -882,36 +712,24 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: var(--sp-2) 0;
 }
 .cal-strip__day {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: var(--sp-2) var(--sp-2);
-  border-radius: var(--r-md);
+  gap: 2px;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-sm);
   font-size: var(--fs-xs);
   color: var(--text-muted);
   background: var(--surface-2);
-  transition: background var(--dur-fast), color var(--dur-fast);
   flex: 1;
   text-align: center;
-}
-@keyframes dayGlow {
-  from {
-    box-shadow: 0 2px 8px rgba(99, 102, 241, 0.25);
-  }
-  to {
-    box-shadow: 0 4px 16px rgba(99, 102, 241, 0.45);
-  }
 }
 .cal-strip__day--active {
   background: var(--primary);
   color: #ffffff;
-  font-weight: 700;
-  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
-  animation: dayGlow 2.5s ease-in-out infinite alternate;
+  font-weight: 600;
 }
 .cal-strip__day-num {
   font-family: var(--font-mono);
@@ -920,101 +738,6 @@
 }
 .cal-strip__day--active .cal-strip__day-num {
   color: #ffffff;
-}
-
-/* Disk Mini Grid (Projects 2x2 Grid Style) */
-.disk-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: var(--sp-3);
-}
-.disk-tile {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-4);
-  background: var(--surface-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-md);
-  transition: transform var(--dur-fast) var(--spring), box-shadow var(--dur-fast) var(--spring), border-color var(--dur-fast) var(--ease);
-}
-.disk-tile:hover {
-  transform: translateY(-3px);
-  box-shadow: var(--shadow-sm);
-  border-color: var(--primary);
-}
-.disk-tile__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.disk-tile__letter {
-  font-weight: 700;
-  font-size: var(--fs-md);
-  color: var(--text-main);
-}
-.disk-tile__type {
-  font-size: var(--fs-xs);
-  color: var(--text-dim);
-}
-.disk-tile__bar {
-  width: 100%;
-  height: 6px;
-  border-radius: var(--r-pill);
-  background: var(--surface-3);
-  overflow: hidden;
-}
-.disk-tile__bar-fill {
-  height: 100%;
-  border-radius: var(--r-pill);
-  background: var(--primary);
-}
-.disk-tile__bar-fill--warn { background: var(--warning); }
-.disk-tile__bar-fill--danger { background: var(--danger); }
-.disk-tile__stat {
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-
-/* Floating Action Button (FAB) */
-@keyframes fabFloat {
-  0%, 100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-3px);
-  }
-}
-.fab {
-  position: fixed;
-  bottom: 2rem;
-  right: 2.25rem;
-  z-index: 25;
-  width: 3.5rem;
-  height: 3.5rem;
-  border-radius: 50%;
-  background: var(--primary-gradient);
-  color: #ffffff;
-  border: none;
-  box-shadow: 0 8px 24px -2px rgba(99, 102, 241, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  animation: fabFloat 3.5s ease-in-out infinite;
-  transition: transform var(--dur) var(--spring), box-shadow var(--dur) var(--spring);
-}
-.fab:hover {
-  animation: none;
-  transform: scale(1.08) translateY(-3px);
-  box-shadow: 0 12px 30px rgba(99, 102, 241, 0.55);
-}
-.fab:active {
-  transform: scale(0.96);
-}
-.fab__icon {
-  width: 1.5rem;
-  height: 1.5rem;
 }
 
 /* Scanning Pulse Effect */

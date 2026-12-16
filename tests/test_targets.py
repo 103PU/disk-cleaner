@@ -51,8 +51,8 @@ USER_STATE_IDS = frozenset({
 # Shape of the table
 # ---------------------------------------------------------------------------
 def test_catalogue_has_the_spec_rows() -> None:
-    """SPEC 5 lists 49 rows across seven sections, now extended to 54."""
-    assert len(cat.catalog()) == 54
+    """SPEC 5 lists 49 rows across seven sections, extended to 88 (dev/AI thorough coverage)."""
+    assert len(cat.catalog()) == 88
 
 
 def test_ids_are_unique() -> None:
@@ -207,7 +207,7 @@ def test_risk_tiers_follow_the_spec_definitions(target_id: str, risk: Risk) -> N
     assert cat.by_id(target_id).risk is risk
 
 
-def test_dangerous_rows_are_the_expected_six() -> None:
+def test_dangerous_rows_are_the_expected_eight() -> None:
     """A row drifting into DANGEROUS must be a deliberate edit, not a surprise."""
     assert {target.id for target in cat.by_risk(Risk.DANGEROUS)} == {
         "component_store",
@@ -216,6 +216,8 @@ def test_dangerous_rows_are_the_expected_six() -> None:
         "wsl_distro_vhdx",
         "vss_manage",
         "antigravity_sessions",
+        "vscode_workspacestorage",
+        "claude_projects",
     }
 
 
@@ -599,3 +601,43 @@ def test_measured_size_agrees_with_an_independent_walk() -> None:
         f"{target_id} at {root}: walk_size {measured.logical} B in {measured.files} "
         f"files vs os.walk {independent} B in {files} files ({drift:.1%} apart)"
     )
+
+
+def test_uv_and_npm_npx_thorough_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """uv_cache uses ``uv cache clean --force`` and npm splits ``_cacache`` vs ``_npx``."""
+    from adc.engine.resolvers import ToolQuery
+    from adc.engine.strategies import HardDelete, ToolCommand
+
+    uv_row = cat.by_id("uv_cache")
+    assert isinstance(uv_row.strategy, ToolCommand)
+    assert uv_row.strategy.argv[:3] == ("uv", "cache", "clean")
+
+    npm_row = cat.by_id("npm_cache")
+    npx_row = cat.by_id("npm_npx_cache")
+    assert isinstance(npm_row.resolver, ToolQuery)
+    assert npm_row.resolver.subpath == "_cacache"
+    assert isinstance(npx_row.resolver, ToolQuery)
+    assert npx_row.resolver.subpath == "_npx"
+    assert isinstance(npx_row.strategy, HardDelete)
+
+    # Verify ToolQuery.subpath returns unavailable when the subpath does not exist,
+    # and returns the joined path once it exists (reusing the base tool cache).
+    fake_cache = tmp_path / "npm-cache"
+    (fake_cache / "_npx").mkdir(parents=True)
+    monkeypatch.setenv("ADC_DATA_DIR", str(tmp_path / "adc-data"))
+    monkeypatch.setattr(shutil, "which", lambda exe: "C:\\fake\\npm.cmd")
+    from adc.engine import resolvers as res_mod
+
+    res_mod.tool_cache().put("npm config get cache", str(fake_cache))
+    got_npx = ToolQuery(("npm", "config", "get", "cache"), subpath="_npx").resolve()
+    got_ca = ToolQuery(("npm", "config", "get", "cache"), subpath="_cacache").resolve()
+    assert got_npx.available and got_npx.paths == (str(fake_cache / "_npx"),)
+    assert not got_ca.available and "not present" in (got_ca.reason or "")
+
+    assert cat.by_id("puccinialin_cache").risk is Risk.SAFE
+    assert cat.by_id("grok_cli_cache").risk is Risk.SAFE
+    assert cat.by_id("ai_router_logs").risk is Risk.SAFE
+    assert cat.by_id("zed_agent_cache").risk is Risk.REBUILDABLE
+

@@ -408,7 +408,7 @@
 
     var tableEmpty = ui.el('div', { class: 'ps__table-empty' });
     tableEmpty.appendChild(ui.emptyState({
-      icon: 'icon-search', i18n: 'projects.empty', body: 'projects.empty.body'
+      icon: 'icon-search', i18n: 'projects.empty'
     }));
     tableEmpty.hidden = true;
 
@@ -420,7 +420,7 @@
     previewBtn.hidden = true;
 
     var empty = ui.emptyState({
-      icon: 'icon-projects', i18n: 'projects.pick', body: 'projects.pick.help'
+      icon: 'icon-projects', i18n: 'projects.pick'
     });
 
     logPane = ui.consolePane();
@@ -474,7 +474,7 @@
 
     var loEmpty = ui.el('div', { class: 'ps__table-empty' });
     loEmpty.appendChild(ui.emptyState({
-      icon: 'icon-search', i18n: 'projects.leftovers.empty', body: 'projects.leftovers.empty.body'
+      icon: 'icon-search', i18n: 'projects.leftovers.empty'
     }));
 
     var leftoversWrap = ui.el('div', { class: 'ps__leftovers-wrap' }, [
@@ -490,7 +490,9 @@
       leftoversWrap
     ]);
 
-    host.appendChild(body);
+    var panel = ui.card({ icon: 'icon-projects', i18n: 'nav.projects' });
+    panel.body.appendChild(body);
+    host.appendChild(panel);
 
     dom = {
       tabDev: tabDev,

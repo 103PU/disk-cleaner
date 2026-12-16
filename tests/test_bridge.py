@@ -1868,3 +1868,539 @@ def test_sweep_start_all(api: Bridge, tmp_path: Path, monkeypatch: pytest.Monkey
     res = api.sweep_start(root="ALL", min_age_days=0)
     assert res["ok"] is True
     assert res["data"]["root"] == "ALL"
+
+
+def test_agent_analyzer_bridge_endpoints_and_token_security(
+    api: Bridge, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from adc.engine import agent_analyzer as aa
+
+    # 1. Missing scope -> bad_input
+    assert _code(api.agent_analyze()) == "bad_input"
+
+    # 2. Raw path sent to agent_clean_plan -> refused as malformed handle (SEC-02)
+    assert _code(api.agent_clean_plan([r"C:\Windows\System32"])) == "bad_input"
+    assert _code(api.agent_clean_plan([])) == "empty_selection"
+    assert _code(api.agent_clean_execute("bogus-token")) == "plan_unknown"
+
+    # 3. End-to-end analyze -> plan -> execute via opaque node_id & single-use token
+    bloat = tmp_path / "bloat_dir"
+    bloat.mkdir()
+    logf = bloat / "step.log"
+    logf.write_bytes(b"z" * 40_000)
+    old_ts = time.time() - 7200
+    os.utime(logf, (old_ts, old_ts))
+    os.utime(bloat, (old_ts, old_ts))
+
+    prof = aa.profile_path(str(bloat), force_generated=True, measure_on_disk=False)
+    fake_item = aa._evaluate_artifact(
+        agent="antigravity",
+        name="Test (.system_generated)",
+        path=str(bloat),
+        kind="generated_bloat",
+        profile=prof,
+        now=time.time(),
+    )
+    fake_res = aa.AgentAnalysisResult(
+        scope="agents",
+        items=[fake_item],
+        total_bytes=fake_item.size,
+        safe_reclaimable_bytes=fake_item.size,
+        safe_count=1,
+    )
+    monkeypatch.setattr(aa, "analyze_agent_artifacts", lambda **_kw: fake_res)
+
+    an = _unwrap(api.agent_analyze("agents", 1))
+    assert an["total_items"] == 1
+    nid = an["items"][0]["node_id"]
+
+    plan = _unwrap(api.agent_clean_plan([nid], "hard"))
+    assert plan["runnable_count"] == 1
+    token = plan["token"]
+
+    out = _unwrap(api.agent_clean_execute(token))
+    assert out["deleted_items"] == 1
+    assert out["reclaimed_bytes"] >= 40_000
+    assert not logf.exists()
+
+    # Reusing the token returns plan_spent
+    assert _code(api.agent_clean_execute(token)) == "plan_spent"
+
+
+def test_guard_bridge_endpoints(
+    api: Bridge, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from adc.engine import automation, schedule
+
+    monkeypatch.setattr(
+        schedule, "sync_guard_task", lambda *, enabled, interval_min=15: (False, None)
+    )
+    monkeypatch.setattr(
+        schedule,
+        "get_guard_task_status",
+        lambda: {
+            "installed": False,
+            "task_name": schedule.GUARD_TASK_NAME,
+            "state": "not_configured",
+            "last_run_time": None,
+            "next_run_time": None,
+            "error": None,
+        },
+    )
+
+    # guard_status
+    st = _unwrap(api.guard_status())
+    assert "status" in st
+    assert st["status"]["overall"] in ("ok", "warning", "critical")
+
+    # guard_config_set validation & persistence
+    assert _code(api.guard_config_set(None)) == "bad_input"
+    saved = _unwrap(
+        api.guard_config_set(
+            {
+                "enabled": False,
+                "watch_volumes": ["C"],
+                "warn_free_gb": 6.0,
+                "critical_free_gb": 2.0,
+                "register_os_task": False,
+            }
+        )
+    )
+    assert saved["status"]["config"]["warn_free_gb"] == 6.0
+
+    # guard_run_now bad mode & mocked dry_run
+    assert _code(api.guard_run_now()) == "bad_input"
+    assert _code(api.guard_run_now("invalid")) == "bad_input"
+
+    fake_ev = automation.GuardEvent(
+        ts=time.time(),
+        trigger="dry_run",
+        action="dry_run",
+        pressured_volumes=("C",),
+        reclaimed_bytes=123456,
+        safe_targets_reclaimed=100000,
+        agent_bloat_reclaimed=23456,
+        files_deleted=10,
+        note_vi="ok",
+        note_en="ok",
+    )
+    monkeypatch.setattr(automation, "run_guard_check", lambda **_kw: fake_ev)
+    ran = _unwrap(api.guard_run_now("dry_run"))
+    assert ran["event"]["action"] == "dry_run"
+    assert ran["event"]["reclaimed_bytes"] == 123456
+
+
+def test_agent_advise_cancel_idle_and_mid_flight(
+    api: Bridge, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from adc.engine import agent_analyzer as aa
+    from adc.engine import ai_advisor as adv
+
+    # 1. Idle cancel succeeds cleanly with was_running=False
+    idle = _unwrap(api.agent_advise_cancel())
+    assert idle == {"cancelled": False, "was_running": False}
+
+    # 2. Seed one opaque artifact handle
+    bloat = tmp_path / "ai_cancel_dir"
+    bloat.mkdir()
+    (bloat / "step.log").write_bytes(b"a" * 4096)
+    prof = aa.profile_path(str(bloat), force_generated=True, measure_on_disk=False)
+    art = aa._evaluate_artifact(
+        agent="antigravity",
+        name="Cancel Test (.system_generated)",
+        path=str(bloat),
+        kind="generated_bloat",
+        profile=prof,
+        now=time.time(),
+    )
+    api._agent_artifacts[art.node_id] = art
+
+    started = threading.Event()
+    reply_box: list[dict[str, Any]] = []
+
+    def blocking_advise(
+        artifacts: Sequence[aa.AgentArtifact],
+        *,
+        backend_override: str | None = None,
+        model_override: str | None = None,
+        endpoint_override: str | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> adv.AdvisorRunResult:
+        started.set()
+        assert cancel_event is not None
+        got = cancel_event.wait(timeout=5.0)
+        assert got is True
+        return adv.AdvisorRunResult(
+            backend_requested=backend_override or "claude",
+            backend_used="cancelled",
+            cancelled=True,
+            verdicts={},
+        )
+
+    monkeypatch.setattr(adv, "advise_artifacts", blocking_advise)
+
+    worker = threading.Thread(
+        target=lambda: reply_box.append(api.agent_advise([art.node_id], backend="claude")),
+        daemon=True,
+    )
+    worker.start()
+    assert started.wait(timeout=2.0), "agent_advise did not reach advise_artifacts"
+
+    cancel_reply = _unwrap(api.agent_advise_cancel())
+    assert cancel_reply == {"cancelled": True, "was_running": True}
+
+    worker.join(timeout=3.0)
+    assert not worker.is_alive()
+    assert len(reply_box) == 1
+    data = _unwrap(reply_box[0])
+    assert data["cancelled"] is True
+    assert data["analyzed_count"] == 0
+    assert data["verdicts"] == {}
+
+    # 3. After settling, active cancel handle is cleared
+    after = _unwrap(api.agent_advise_cancel())
+    assert after == {"cancelled": False, "was_running": False}
+
+    # 4. Starting a new agent_analyze cancels an in-flight agent_advise BEFORE the scan finishes
+    started.clear()
+    reply_box.clear()
+    cancelled_before_scan_finished = threading.Event()
+
+    def fake_analyze(**_kw: Any) -> aa.AgentAnalysisResult:
+        # Must already be cancelled while analyze_agent_artifacts is running
+        assert api._ai_advise_cancel is None or api._ai_advise_cancel.is_set()
+        cancelled_before_scan_finished.set()
+        return aa.AgentAnalysisResult(scope="agents", items=[art], total_bytes=art.size)
+
+    monkeypatch.setattr(aa, "analyze_agent_artifacts", fake_analyze)
+
+    worker2 = threading.Thread(
+        target=lambda: reply_box.append(api.agent_advise([art.node_id], backend="claude")),
+        daemon=True,
+    )
+    worker2.start()
+    assert started.wait(timeout=2.0)
+
+    an_res = _unwrap(api.agent_analyze("agents", 1))
+    assert an_res["total_items"] == 1
+    assert cancelled_before_scan_finished.is_set()
+    worker2.join(timeout=3.0)
+    assert not worker2.is_alive()
+    assert _unwrap(reply_box[0])["cancelled"] is True
+
+
+def test_agent_clean_plan_enforces_ai_keep_verdict_and_writes_history_report(
+    api: Bridge, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Backend enforces AI Agent 'keep' veto during plan_agent_clean and persists History report."""
+    import json
+
+    from adc.engine import agent_analyzer as aa
+    from adc.engine import ai_advisor as adv
+
+    old_ts = time.time() - 72 * 3600.0
+    bloat_dir = tmp_path / "safe_bloat"
+    bloat_dir.mkdir()
+    bf = bloat_dir / "step.log"
+    bf.write_bytes(b"x" * 8192)
+    os.utime(bf, (old_ts, old_ts))
+    os.utime(bloat_dir, (old_ts, old_ts))
+
+    archive_dir = tmp_path / "permanent_archive"
+    archive_dir.mkdir()
+    af = archive_dir / "ARCHIVE_INDEX.md"
+    af.write_text("# Permanent Evidence Archive\nDo NOT delete.\n", encoding="utf-8")
+    os.utime(af, (old_ts, old_ts))
+    os.utime(archive_dir, (old_ts, old_ts))
+
+    art_safe = aa._evaluate_artifact(
+        agent="antigravity",
+        name="Idle Subagent (.system_generated)",
+        path=str(bloat_dir),
+        kind="generated_bloat",
+        profile=aa.profile_path(str(bloat_dir), force_generated=True, measure_on_disk=False),
+        now=time.time(),
+    )
+    art_keep = aa._evaluate_artifact(
+        agent="antigravity",
+        name="Archive: 2026-12-09",
+        path=str(archive_dir),
+        kind="stale_archive",
+        profile=aa.profile_path(str(archive_dir), measure_on_disk=False),
+        now=time.time(),
+    )
+    api._agent_artifacts[art_safe.node_id] = art_safe
+    api._agent_artifacts[art_keep.node_id] = art_keep
+
+    def fake_cli(
+        backend_id: str,
+        prompt: str,
+        *,
+        model: str,
+        timeout_s: float,
+        custom_cli: str = "",
+        cancel_event: Any = None,
+    ) -> tuple[str, str]:
+        return (
+            json.dumps(
+                {
+                    "items": [
+                        {
+                            "node_id": art_safe.node_id,
+                            "verdict": "safe_clean",
+                            "confidence": 92,
+                            "risk_level": "low",
+                            "summary_vi": "Log tự sinh đã kết thúc.",
+                            "summary_en": "Finished generated log.",
+                            "prediction_vi": "Xoá an toàn.",
+                            "prediction_en": "Safe to remove.",
+                            "action_vi": "Xoá ngay.",
+                            "action_en": "Clean now.",
+                        },
+                        {
+                            "node_id": art_keep.node_id,
+                            "verdict": "keep",
+                            "confidence": 95,
+                            "risk_level": "high",
+                            "summary_vi": "Kho lưu trữ bằng chứng vĩnh viễn.",
+                            "summary_en": "Permanent evidence archive.",
+                            "prediction_vi": "Xoá sẽ mất bằng chứng lưu trữ.",
+                            "prediction_en": "Deleting loses permanent archive.",
+                            "action_vi": "Giữ lại.",
+                            "action_en": "Keep.",
+                        },
+                    ]
+                }
+            ),
+            "grok-default",
+        )
+
+    monkeypatch.setattr(adv, "_run_agent_cli", fake_cli)
+    adv_res = _unwrap(api.agent_advise([art_safe.node_id, art_keep.node_id], backend="grok"))
+    assert adv_res["backend_used"] == "grok"
+    assert adv_res["analyzed_count"] == 2
+
+    # Even if BOTH IDs are sent to agent_clean_plan, backend MUST veto art_keep!
+    plan = _unwrap(api.agent_clean_plan([art_safe.node_id, art_keep.node_id], "hard"))
+    assert plan["runnable_count"] == 1
+    assert plan["skipped_count"] == 1
+    by_nid = {it["node_id"]: it for it in plan["items"]}
+    assert by_nid[art_safe.node_id]["runnable"] is True
+    assert by_nid[art_safe.node_id]["ai_backend"] == "grok"
+    assert by_nid[art_safe.node_id]["ai_verdict"] == "safe_clean"
+    assert by_nid[art_keep.node_id]["runnable"] is False
+    keep_reason = by_nid[art_keep.node_id]["skipped_reason"] or ""
+    assert "protected by AI Agent (grok: keep)" in keep_reason
+
+    # Execute -> deletes art_safe, preserves art_keep, and writes a permanent History report
+    out = _unwrap(api.agent_clean_execute(plan["token"]))
+    assert out["deleted_items"] == 1
+    assert out["skipped_items"] == 1
+    assert out["reclaimed_bytes"] >= 8192
+    assert not bloat_dir.exists()
+    assert af.is_file()
+
+    rep_id = out["report_job_id"]
+    assert isinstance(rep_id, str) and rep_id.startswith("clean-ai-")
+    hist = _unwrap(api.history(10))
+    assert any(r["job_id"] == rep_id for r in hist["reports"])
+    detail = _unwrap(api.report_detail(rep_id))["report"]
+    assert detail["kind"] == "clean"
+    assert detail["reclaimed_total"] >= 8192
+    assert detail["notes"]["source"] == "agent_clean"
+    assert "grok" in detail["notes"]["ai_backends"]
+
+
+def test_agent_clean_plan_auto_ai_mode_strictly_requires_unclamped_ai_safe_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """delete_mode='auto_ai' only approves items with unclamped AI verdict == 'safe_clean'."""
+    from adc.engine import agent_analyzer as aa
+    from adc.engine import ai_advisor as adv
+
+    monkeypatch.setenv("ADC_DATA_DIR", str(tmp_path / "adc-data"))
+
+    d_safe = tmp_path / "b_safe" / ".system_generated"
+    d_safe.mkdir(parents=True)
+    (d_safe / "a.log").write_bytes(b"s" * 4096)
+
+    d_rev = tmp_path / "b_rev" / ".system_generated"
+    d_rev.mkdir(parents=True)
+    (d_rev / "b.log").write_bytes(b"r" * 4096)
+
+    d_un = tmp_path / "b_un" / ".system_generated"
+    d_un.mkdir(parents=True)
+    (d_un / "c.log").write_bytes(b"u" * 4096)
+
+    old_ts = time.time() - 72 * 3600.0
+    for d in (d_safe, d_rev, d_un):
+        for p in d.iterdir():
+            os.utime(p, (old_ts, old_ts))
+
+    def _mk(nid: str, p: Path, name: str) -> aa.AgentArtifact:
+        prof = aa.profile_path(str(p), force_generated=True, measure_on_disk=False)
+        return aa.AgentArtifact(
+            node_id=nid,
+            agent="antigravity",
+            agent_label="Antigravity (AGY)",
+            name=name,
+            path=str(p),
+            volume="E",
+            kind="generated_bloat",
+            size=prof.total_bytes,
+            logical_size=prof.logical_bytes,
+            files=prof.files,
+            mtime=old_ts,
+            age_hours=72.0,
+            profile=prof,
+            is_active=False,
+            is_subagent=False,
+            is_protected=False,
+            workspace_path=None,
+            workspace_exists=None,
+            session_id=None,
+            session_base_dir=None,
+            score=92,
+            recommendation="safe_clean",
+            default_delete_mode="hard",
+            signals=(),
+            reason_vi="Log",
+            reason_en="Log",
+        )
+
+    a_safe = _mk("111122223333", d_safe, "Safe bloat")
+    a_rev = _mk("444455556666", d_rev, "Review bloat")
+    a_un = _mk("777788889999", d_un, "Unchecked bloat")
+
+    api = Bridge()
+    with api._lock:
+        for a in (a_safe, a_rev, a_un):
+            api._agent_artifacts[a.node_id] = a
+            api._extra_node_paths[a.node_id] = a.path
+        api._agent_verdicts[a_safe.node_id] = adv.AiVerdict(
+            node_id=a_safe.node_id,
+            verdict="safe_clean",
+            confidence=94,
+            risk_level="low",
+            summary_vi="An toàn",
+            summary_en="Safe",
+            prediction_vi="Không ảnh hưởng",
+            prediction_en="No impact",
+            action_vi="Xoá",
+            action_en="Delete",
+            backend_used="9router",
+            model_used="ag/gemini-3.8-flash-low",
+            guard_clamped=False,
+        )
+        api._agent_verdicts[a_rev.node_id] = adv.AiVerdict(
+            node_id=a_rev.node_id,
+            verdict="review",
+            confidence=70,
+            risk_level="medium",
+            summary_vi="Xem xét",
+            summary_en="Review",
+            prediction_vi="Cần xem",
+            prediction_en="Needs review",
+            action_vi="Xem lại",
+            action_en="Review",
+            backend_used="9router",
+            model_used="ag/gemini-3.8-flash-low",
+            guard_clamped=False,
+        )
+
+    plan = _unwrap(
+        api.agent_clean_plan([a_safe.node_id, a_rev.node_id, a_un.node_id], "auto_ai")
+    )
+    assert plan["runnable_count"] == 1
+    assert plan["skipped_count"] == 2
+    by_nid = {it["node_id"]: it for it in plan["items"]}
+    assert by_nid[a_safe.node_id]["runnable"] is True
+    assert by_nid[a_rev.node_id]["runnable"] is False
+    rev_reason = by_nid[a_rev.node_id]["skipped_reason"] or ""
+    assert "requires AI Agent safe_clean approval" in rev_reason
+    assert by_nid[a_un.node_id]["runnable"] is False
+    un_reason = by_nid[a_un.node_id]["skipped_reason"] or ""
+    assert "requires AI Agent safe_clean approval" in un_reason
+
+    out = _unwrap(api.agent_clean_execute(plan["token"]))
+    assert out["deleted_items"] == 1
+    assert out["skipped_items"] == 2
+    assert not d_safe.exists()
+    assert d_rev.exists()
+    assert d_un.exists()
+
+
+def test_disk_culprits_and_admin_relaunch_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """disk_culprits validates input & registers handles; admin_relaunch keeps ADC_DATA_DIR."""
+    from adc.engine import culprits as culp_mod
+    from adc.engine import platform_win as win
+
+    api = Bridge()
+    bad = api.disk_culprits()
+    assert bad["ok"] is False and bad["error"]["code"] == "bad_input"
+
+    fake_hog = tmp_path / "hog_dir"
+    fake_hog.mkdir()
+    fake_file = fake_hog / "big.log"
+    fake_file.write_bytes(b"x" * 1024)
+    fake_report = culp_mod.CulpritReport(
+        volume="C",
+        total_bytes=1000,
+        used_bytes=900,
+        free_bytes=100,
+        free_pct=10.0,
+        recent_hours=6.0,
+        elapsed_s=0.1,
+        top_hogs=[
+            culp_mod.SpaceHog(
+                node_id="aaaa11112222",
+                name="hog_dir",
+                path=str(fake_hog),
+                size=1024,
+                files=1,
+                truncated=False,
+                category="ai_agent",
+                action_route="agents",
+                hint_vi="Gợi ý",
+                hint_en="Hint",
+            )
+        ],
+        recent_growth=[
+            culp_mod.RecentGrowthFile(
+                node_id="bbbb33334444",
+                name="big.log",
+                path=str(fake_file),
+                parent_label="hog_dir",
+                size=1024,
+                mtime=time.time(),
+                age_minutes=2.0,
+                category="ai_agent",
+            )
+        ],
+    )
+    monkeypatch.setattr(culp_mod, "diagnose_volume_culprits", lambda *_a, **_kw: fake_report)
+    data = _unwrap(api.disk_culprits("C", 6))
+    assert data["volume"] == "C"
+    assert len(data["top_hogs"]) == 1
+    assert api._extra_node_paths["aaaa11112222"] == str(fake_hog)
+    assert api._extra_node_paths["bbbb33334444"] == str(fake_file)
+
+    # Verify admin_relaunch forwards --data-dir when ADC_DATA_DIR is set
+    captured: list[tuple[str, str, str | None]] = []
+    monkeypatch.setenv("ADC_DATA_DIR", str(tmp_path / "portable-data"))
+    monkeypatch.setattr(win, "is_user_an_admin", lambda: False)
+    monkeypatch.setattr(
+        win,
+        "relaunch_as_admin",
+        lambda exe, params, cwd: (captured.append((exe, params, cwd)) or True),
+    )
+    rel = _unwrap(api.admin_relaunch())
+    assert rel["launched"] is True
+    assert captured and "--data-dir" in captured[0][1]
+    assert "portable-data" in captured[0][1]
+
+
+
+

@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/103PU/disk-cleaner/releases/latest"><img src="https://img.shields.io/github/v/release/103PU/disk-cleaner?style=flat-square&color=blue" alt="Latest Release" /></a>
   <a href="https://github.com/103PU/disk-cleaner/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/103PU/disk-cleaner/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
-  <img src="https://img.shields.io/badge/tests-959%20passed-brightgreen?style=flat-square" alt="959 Tests Passed" />
+  <img src="https://img.shields.io/badge/tests-1073%20passed-brightgreen?style=flat-square" alt="1073 Tests Passed" />
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D6?style=flat-square&logo=windows" alt="Platform: Windows x64" />
   <img src="https://img.shields.io/badge/python-3.12-3776AB?style=flat-square&logo=python" alt="Python 3.12" />
   <img src="https://img.shields.io/badge/shell-Microsoft%20Edge%20WebView2-0078D7?style=flat-square" alt="Shell: WebView2" />
@@ -28,7 +28,9 @@ Modern software engineering environments, AI agent frameworks, container runtime
 ## ⚡ Key Highlights
 
 - 🔒 **Zero Network Exposure (`SEC-01`)**: Completely in-process desktop architecture powered by `pywebview` and Microsoft Edge WebView2. Operates strictly over `file://` with an uncompromising Content Security Policy (`connect-src 'none'`, `font-src 'none'`). Zero open listening sockets, zero firewall prompts, immune to DNS rebinding and cross-origin attacks.
-- 🎯 **49 Curated System & Developer Targets**: Granular support across 12 package managers and ecosystems (`uv`, `npm`, `pnpm`, `yarn`, `pip`, `Cargo`, `NuGet`, `Go`, `Gradle`, `Maven`, `Flutter`, `ccache`), browsers (`Chrome`, `Edge`, `Brave`), IDE logs, crash dumps, and Windows Update downloads.
+- 🎯 **88 Curated System, Developer & AI Targets**: Granular support across package managers (`uv`, `npm`/`_npx`, `pnpm`, `yarn`, `pip`, `Cargo`, `NuGet`, `Go`, `Gradle`, `Maven`, `Flutter`, `puccinialin`), browsers (`Chrome`, `Edge`, `Brave`), GPU shaders (`Local` + `LocalLow`), IDEs, AI agent caches (`Grok`, `Orca`, `Headroom`, `9Router`, `Zed`), and Windows maintenance.
+- 🧠 **AI & Brain 7-Signal Analyzer + Dynamic Agent Advisor**: Surgically separates machine-generated AI agent bloat (`.system_generated`, superseded CLI versions, `*.exe*.old` updater leftovers, logs) from human `.md`/plans; auto-detects local **9Router**, supports **Orca-style flexible providers** and installed Agent CLIs, and offers 1-click 2-stage **Agent Auto-Clean** with immediate physical space reclaim.
+- 🔍 **Live Bloat Diagnosis & Anti-0MB Disk Guard**: Pinpoints top volume space hogs and files ≥ 10 MB that grew recently (6h / 24h / 72h), paired with an automated low-disk Watchdog that rescues space before `C:` hits 0 MB.
 - 🛡️ **4-Tier Defense-in-Depth Safety Model**: Every operation is strictly classified into `SAFE`, `REBUILDABLE`, `CAUTION`, or `DANGEROUS`. Irreversible actions require double-confirmation and are excluded from presets.
 - 🧹 **Project Sweeper**: Deep-walks code workspaces (e.g., `E:\PROJECT`) to reclaim abandoned `node_modules`, `.venv`, and build targets (`dist`, `build`, `target`, `out`) older than configurable idle thresholds, while strictly protecting active repositories.
 - 🗺️ **Interactive Multi-Volume Disk Explorer**: Real-time disk visualization featuring proportional SVG treemaps, breadcrumb navigation, and opaque-handle drill-down across all mounted drives (C:, D:, E:...).
@@ -47,20 +49,20 @@ Modern software engineering environments, AI agent frameworks, container runtime
 >
 > | Distribution | Direct Download Link | Size | Description |
 > | :--- | :--- | :--- | :--- |
-> | 💾 **Windows Installer** | [**`DiskCleanUp-Setup-2.2.0-x64.exe`**](https://github.com/103PU/disk-cleaner/releases/download/v2.2.0/DiskCleanUp-Setup-2.2.0-x64.exe) | ~13 MB | **Recommended.** Automated wizard, Desktop & Start Menu shortcuts |
-> | 📦 **Portable Edition** | [**`DiskCleanUp-v2.2.0-windows-x64-portable.zip`**](https://github.com/103PU/disk-cleaner/releases/download/v2.2.0/DiskCleanUp-v2.2.0-windows-x64-portable.zip) | ~16 MB | Standalone folder, no install needed. Extract all & run |
-> | 🔒 **Checksums** | [**`SHA256SUMS.txt`**](https://github.com/103PU/disk-cleaner/releases/download/v2.2.0/SHA256SUMS.txt) | <1 KB | SHA-256 integrity verification |
+> | 💾 **Windows Installer** | [**`DiskCleanUp-Setup-2.8.0-x64.exe`**](https://github.com/103PU/disk-cleaner/releases/download/v2.8.0/DiskCleanUp-Setup-2.8.0-x64.exe) | ~13 MB | **Recommended.** Automated wizard, Desktop & Start Menu shortcuts |
+> | 📦 **Portable Edition** | [**`DiskCleanUp-v2.8.0-windows-x64-portable.zip`**](https://github.com/103PU/disk-cleaner/releases/download/v2.8.0/DiskCleanUp-v2.8.0-windows-x64-portable.zip) | ~15 MB | Standalone folder, no install needed. Extract all & run |
+> | 🔒 **Checksums** | [**`SHA256SUMS.txt`**](https://github.com/103PU/disk-cleaner/releases/download/v2.8.0/SHA256SUMS.txt) | <1 KB | SHA-256 integrity verification |
 
 ### Option 1: Standard Windows Installer (Recommended)
 Download and run the official 64-bit setup executable from [GitHub Releases](https://github.com/103PU/disk-cleaner/releases/latest):
-- [**`DiskCleanUp-Setup-2.2.0-x64.exe`**](https://github.com/103PU/disk-cleaner/releases/download/v2.2.0/DiskCleanUp-Setup-2.2.0-x64.exe)
+- [**`DiskCleanUp-Setup-2.8.0-x64.exe`**](https://github.com/103PU/disk-cleaner/releases/download/v2.8.0/DiskCleanUp-Setup-2.8.0-x64.exe)
 - Installs to `%ProgramFiles%\Disk CleanUp` (or per-user directory for non-admin accounts).
 - Automatically verifies Microsoft Edge WebView2 Runtime availability.
 - Creates clean Start Menu & Desktop shortcuts and uninstaller with diagnostic log preservation options.
 
 ### Option 2: Standalone Portable Bundle
 Download the standalone archive from [GitHub Releases](https://github.com/103PU/disk-cleaner/releases/latest):
-- [**`DiskCleanUp-v2.2.0-windows-x64-portable.zip`**](https://github.com/103PU/disk-cleaner/releases/download/v2.2.0/DiskCleanUp-v2.2.0-windows-x64-portable.zip)
+- [**`DiskCleanUp-v2.8.0-windows-x64-portable.zip`**](https://github.com/103PU/disk-cleaner/releases/download/v2.8.0/DiskCleanUp-v2.8.0-windows-x64-portable.zip)
 - Right-click and choose **Extract All** (extract the entire folder).
 - Open the extracted folder and launch:
 ```cmd
@@ -133,7 +135,7 @@ Disk CleanUp enforces a layered architecture separating UI rendering, Win32 inte
 
 ---
 
-## 🎯 Target Catalogue (49 Curated Targets)
+## 🎯 Target Catalogue (88 Curated Targets)
 
 Disk CleanUp organizes system and developer caches into four well-defined safety tiers:
 
@@ -202,8 +204,8 @@ admin=True
 single_instance=ok
 http_server=none
 dpi_per_monitor=True
-ui=E:\PROJECT\antigravity-disk-cleaner\src\adc\ui
-log=C:\Users\Administrator\AppData\Local\DiskCleanUp\logs\adc-20260911.log
+ui=<install-dir>\src\adc\ui
+log=%LOCALAPPDATA%\DiskCleanUp\logs\adc-20261216.log
 ```
 
 ---
@@ -213,7 +215,7 @@ log=C:\Users\Administrator\AppData\Local\DiskCleanUp\logs\adc-20260911.log
 Disk CleanUp adheres to strict software quality gates:
 
 ```powershell
-# Run the automated test suite (959 unit & integration tests)
+# Run the automated test suite (1,073 unit & integration tests)
 uv run pytest -q --tb=short
 
 # Run Ruff linter and import sorting verification
@@ -231,8 +233,8 @@ pwsh -File build.ps1 -Clean
 ```
 
 Artifacts are output to:
-- `dist/DiskCleanUp/` (Standalone executable bundle, ~31 MB)
-- `dist/DiskCleanUp-Setup-2.2.0-x64.exe` (Windows Installer, ~13 MB)
+- `dist/DiskCleanUp/` (Standalone executable bundle, ~32 MB)
+- `dist/DiskCleanUp-Setup-2.8.0-x64.exe` (Windows Installer, ~13 MB)
 - `dist/SHA256SUMS.txt` (SHA-256 integrity signatures)
 
 ---

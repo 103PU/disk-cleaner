@@ -27,12 +27,13 @@ import os
 import threading
 import time
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 from .audit import get as get_logger
 from .fsutil import ScanCache, WalkResult, walk_size
-from .jobs import CancelToken, Job, JobKind, JobRunner, Level, Phase
+from .jobs import CancelledError, CancelToken, Job, JobKind, JobRunner, Level, Phase
 from .resolvers import Resolution, narrow_to_volumes
 from .settings import Settings
 from .targets import Target, find
@@ -182,6 +183,37 @@ class ScanRun:
                 self._rows[target_id] = found
             return found
 
+    def absorb_walk(self, target_id: str, walk: WalkResult) -> TargetScan:
+        """Thread-safely merge one walked path into *target_id*'s row."""
+        with self._lock:
+            found = self._rows.get(target_id)
+            if found is None:
+                found = TargetScan(target_id=target_id)
+                self._rows[target_id] = found
+            found.absorb(walk)
+            return found
+
+    def set_error(self, target_id: str, error: str) -> None:
+        with self._lock:
+            found = self._rows.get(target_id)
+            if found is None:
+                found = TargetScan(target_id=target_id)
+                self._rows[target_id] = found
+            found.error = error
+
+    def apply_resolution(self, target_id: str, resolution: Resolution) -> None:
+        with self._lock:
+            found = self._rows.get(target_id)
+            if found is None:
+                found = TargetScan(target_id=target_id)
+                self._rows[target_id] = found
+            found.available = resolution.available
+            found.measurable = resolution.measurable
+            found.reason = resolution.reason
+            found.source = resolution.source
+            found.resolved_cached = resolution.cached
+            found.path_count = len(resolution.paths)
+
     def rows(self) -> list[dict[str, Any]]:
         """Catalogue order is the caller's business; this is completion order."""
         with self._lock:
@@ -196,18 +228,34 @@ class ScanRun:
         """
         with self._lock:
             rows = list(self._rows.values())
-        by_volume: dict[str, int] = {}
-        for row in rows:
-            for letter, size in row.by_volume.items():
-                by_volume[letter] = by_volume.get(letter, 0) + size
-        scanned = [row for row in rows if row.scanned]
+            by_volume: dict[str, int] = {}
+            total_size = 0
+            scanned_count = 0
+            unavailable = 0
+            not_measurable = 0
+            failed = 0
+            truncated = False
+            for row in rows:
+                for letter, size in row.by_volume.items():
+                    by_volume[letter] = by_volume.get(letter, 0) + size
+                if not row.available:
+                    unavailable += 1
+                elif not row.measurable:
+                    not_measurable += 1
+                if row.error is not None:
+                    failed += 1
+                if row.scanned:
+                    scanned_count += 1
+                    total_size += row.size
+                    if row.truncated:
+                        truncated = True
         return {
-            "total_size": sum(row.size for row in scanned),
-            "scanned": len(scanned),
-            "unavailable": sum(1 for row in rows if not row.available),
-            "not_measurable": sum(1 for row in rows if row.available and not row.measurable),
-            "failed": sum(1 for row in rows if row.error is not None),
-            "truncated": any(row.truncated for row in scanned),
+            "total_size": total_size,
+            "scanned": scanned_count,
+            "unavailable": unavailable,
+            "not_measurable": not_measurable,
+            "failed": failed,
+            "truncated": truncated,
             "by_volume": by_volume,
             "requested": len(self.target_ids),
         }
@@ -235,10 +283,9 @@ def _resolve_row(
     the target: a row can span disks -- ``RecycleBins`` returns one path per fixed
     volume -- so "scan C: only" has to be able to keep half a row.
     """
-    row = run.row(target_id)
     target = find(target_id)
     if target is None:
-        row.error = f"unknown target id: {target_id}"
+        run.set_error(target_id, f"unknown target id: {target_id}")
         run.job.log(
             Level.ERROR,
             f"Không có mục nào tên {target_id}",
@@ -250,7 +297,7 @@ def _resolve_row(
     try:
         found = target.resolve()
     except Exception as exc:  # a resolver is third-party-ish: a tool, a glob, a scandir
-        row.error = f"resolve failed: {exc}"
+        run.set_error(target_id, f"resolve failed: {exc}")
         run.job.log(
             Level.ERROR,
             f"Không xác định được vị trí: {exc}",
@@ -269,12 +316,7 @@ def _resolve_row(
             target_id=target_id,
         )
 
-    row.available = resolution.available
-    row.measurable = resolution.measurable
-    row.reason = resolution.reason
-    row.source = resolution.source
-    row.resolved_cached = resolution.cached
-    row.path_count = len(resolution.paths)
+    run.apply_resolution(target_id, resolution)
 
     if not resolution.available:
         run.job.log(
@@ -293,6 +335,38 @@ def _resolve_row(
     return target, resolution
 
 
+def _measure_single_path(
+    run: ScanRun,
+    target: Target,
+    path: str,
+    *,
+    cancel: CancelToken,
+    budget: float | None,
+    size_on_disk: bool,
+    cache: ScanCache | None,
+) -> None:
+    """Walk one path of *target* and merge it thread-safely into its row."""
+    cancel.raise_if_cancelled()
+    try:
+        walk = walk_size(
+            path,
+            cancel=cancel,
+            budget_s=budget,
+            size_on_disk=size_on_disk,
+            cache=cache,
+        )
+    except OSError as exc:
+        run.set_error(target.id, f"{path}: {exc.strerror or exc}")
+        run.job.log(
+            Level.WARN,
+            f"Không đọc được {path}: {exc.strerror or exc}",
+            f"Unreadable: {path}: {exc.strerror or exc}",
+            target_id=target.id,
+        )
+        return
+    run.absorb_walk(target.id, walk)
+
+
 def _measure_row(
     run: ScanRun,
     target: Target,
@@ -303,31 +377,18 @@ def _measure_row(
     cache: ScanCache | None,
 ) -> None:
     """Walk every path of one target into its row."""
-    row = run.row(target.id)
     budget = budget_from_env(settings.scan_budget_s or DEFAULT_PATH_BUDGET_S)
     for path in paths:
-        cancel.raise_if_cancelled()
-        try:
-            walk = walk_size(
-                path,
-                cancel=cancel,
-                budget_s=budget,
-                size_on_disk=settings.size_on_disk,
-                cache=cache,
-            )
-        except OSError as exc:
-            # walk_size swallows everything it finds *inside* the tree; this is
-            # the root itself being unusable.
-            row.error = f"{path}: {exc.strerror or exc}"
-            run.job.log(
-                Level.WARN,
-                f"Không đọc được {path}: {exc.strerror or exc}",
-                f"Unreadable: {path}: {exc.strerror or exc}",
-                target_id=target.id,
-            )
-            continue
-        row.absorb(walk)
-    if row.truncated:
+        _measure_single_path(
+            run,
+            target,
+            path,
+            cancel=cancel,
+            budget=budget,
+            size_on_disk=settings.size_on_disk,
+            cache=cache,
+        )
+    if run.row(target.id).truncated:
         run.job.log(
             Level.WARN,
             f"{target.name_vi}: hết thời gian quét, con số là mức tối thiểu",
@@ -344,9 +405,10 @@ def run_scan(
 ) -> ScanRun:
     """The worker body. Synchronous, so a test can call it without a thread.
 
-    Raises :class:`~adc.engine.jobs.CancelledError` on cancel and lets it out:
-    :class:`~adc.engine.jobs.JobRunner` is what turns that into a CANCELLED job,
-    and swallowing it here would report a partial scan as a complete one.
+    Resolves targets concurrently (so tool queries like ``npm``/``pip``/``pnpm``
+    overlap) and measures target paths across a bounded worker pool while
+    preserving per-target isolation, duplicate-id semantics, and immediate
+    cancellation.
     """
     active = settings or Settings()
     job = run.job
@@ -356,39 +418,134 @@ def run_scan(
 
     try:
         job.enter_phase("resolve")
-        pending: list[tuple[Target, Resolution]] = []
+        cancel.raise_if_cancelled()
         total = max(1, len(run.target_ids))
-        for index, target_id in enumerate(run.target_ids):
-            cancel.raise_if_cancelled()
-            target, resolution = _resolve_row(run, target_id, settings=active)
-            if (
-                target is not None
-                and resolution is not None
-                and resolution.available
-                and resolution.measurable
-                and resolution.paths
-            ):
-                pending.append((target, resolution))
-            job.set_phase_progress((index + 1) / total)
+        resolved_slots: list[tuple[Target, Resolution] | None] = [None] * len(run.target_ids)
+
+        if len(run.target_ids) <= 1:
+            for index, target_id in enumerate(run.target_ids):
+                cancel.raise_if_cancelled()
+                target, resolution = _resolve_row(run, target_id, settings=active)
+                if (
+                    target is not None
+                    and resolution is not None
+                    and resolution.available
+                    and resolution.measurable
+                    and resolution.paths
+                ):
+                    resolved_slots[index] = (target, resolution)
+                job.set_phase_progress((index + 1) / total)
+        else:
+            resolve_workers = min(6, len(run.target_ids))
+
+            def _resolve_one(idx: int, tid: str) -> tuple[int, Target | None, Resolution | None]:
+                if cancel.cancelled:
+                    return idx, None, None
+                t, res = _resolve_row(run, tid, settings=active)
+                return idx, t, res
+
+            completed_resolve = 0
+            with ThreadPoolExecutor(
+                max_workers=resolve_workers, thread_name_prefix="adc-res"
+            ) as ex:
+                futs = [
+                    ex.submit(_resolve_one, idx, tid)
+                    for idx, tid in enumerate(run.target_ids)
+                ]
+                try:
+                    for fut in as_completed(futs):
+                        cancel.raise_if_cancelled()
+                        idx, target, resolution = fut.result()
+                        if (
+                            target is not None
+                            and resolution is not None
+                            and resolution.available
+                            and resolution.measurable
+                            and resolution.paths
+                        ):
+                            resolved_slots[idx] = (target, resolution)
+                        completed_resolve += 1
+                        job.set_phase_progress(completed_resolve / total)
+                except CancelledError:
+                    for fut in futs:
+                        fut.cancel()
+                    raise
+
+        pending = [slot for slot in resolved_slots if slot is not None]
 
         job.enter_phase("measure")
-        measured = max(1, len(pending))
-        for index, (target, resolution) in enumerate(pending):
-            cancel.raise_if_cancelled()
-            job.set_phase_progress(
-                index / measured,
-                detail_vi=f"Đang đo {target.name_vi}…",
-                detail_en=f"Measuring {target.name_en}…",
-            )
-            _measure_row(
-                run,
-                target,
-                resolution.paths,
-                cancel=cancel,
-                settings=active,
-                cache=scan_cache,
-            )
-            job.set_phase_progress((index + 1) / measured)
+        cancel.raise_if_cancelled()
+        budget = budget_from_env(active.scan_budget_s or DEFAULT_PATH_BUDGET_S)
+        work_items: list[tuple[Target, str]] = [
+            (target, path)
+            for target, resolution in pending
+            for path in resolution.paths
+        ]
+        total_work = max(1, len(work_items))
+
+        if len(work_items) <= 1:
+            for index, (target, path) in enumerate(work_items):
+                cancel.raise_if_cancelled()
+                job.set_phase_progress(
+                    index / total_work,
+                    detail_vi=f"Đang đo {target.name_vi}…",
+                    detail_en=f"Measuring {target.name_en}…",
+                )
+                _measure_single_path(
+                    run,
+                    target,
+                    path,
+                    cancel=cancel,
+                    budget=budget,
+                    size_on_disk=active.size_on_disk,
+                    cache=scan_cache,
+                )
+                job.set_phase_progress((index + 1) / total_work)
+        else:
+            measure_workers = min(4, max(2, os.cpu_count() or 2), len(work_items))
+            completed_work = 0
+            with ThreadPoolExecutor(
+                max_workers=measure_workers, thread_name_prefix="adc-scan"
+            ) as ex:
+                fut_map = {
+                    ex.submit(
+                        _measure_single_path,
+                        run,
+                        target,
+                        path,
+                        cancel=cancel,
+                        budget=budget,
+                        size_on_disk=active.size_on_disk,
+                        cache=scan_cache,
+                    ): target
+                    for target, path in work_items
+                }
+                try:
+                    for mfut in as_completed(fut_map):
+                        cancel.raise_if_cancelled()
+                        target = fut_map[mfut]
+                        mfut.result()
+                        completed_work += 1
+                        job.set_phase_progress(
+                            completed_work / total_work,
+                            detail_vi=f"Đang đo {target.name_vi}…",
+                            detail_en=f"Measuring {target.name_en}…",
+                        )
+                except CancelledError:
+                    for mfut in fut_map:
+                        mfut.cancel()
+                    raise
+
+        logged_truncated: set[str] = set()
+        for target, _ in pending:
+            if target.id not in logged_truncated and run.row(target.id).truncated:
+                logged_truncated.add(target.id)
+                job.log(
+                    Level.WARN,
+                    f"{target.name_vi}: hết thời gian quét, con số là mức tối thiểu",
+                    f"{target.name_en}: scan budget reached, the figure is a floor",
+                    target_id=target.id,
+                )
 
         job.enter_phase("summarise")
         totals = run.totals()
